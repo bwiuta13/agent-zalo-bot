@@ -1,0 +1,81 @@
+# agent-zalo-bot
+
+Agent AI trả lời tin nhắn **Zalo Bot** (chat 1-1 và **nhóm chat**) qua **webhook**, dùng model **GLM** (`z-ai/glm-5.3`, OpenAI-compatible qua GreenNode). Đây là cùng cấu hình với `agent-search-job` và `agent-assistant-graduation`.
+
+```
+Người dùng Zalo ──► Zalo Bot Platform ──POST /webhook──► FastAPI (trả 200 ngay)
+                                                          │ nền: sendChatAction "typing"
+                                                          │      GLM /chat/completions
+Người dùng Zalo ◄── sendMessage(chat.id) ◄────────────────┘
+```
+
+- Webhook kiểm tra header `X-Bot-Api-Secret-Token` (so sánh hằng thời gian) và trả 403 nếu sai.
+- Trả 2xx ngay rồi mới gọi GLM ở nền. Zalo đánh dấu webhook `unreachable` nếu phản hồi chậm.
+- Mỗi cuộc trò chuyện (`chat.id`) có lịch sử riêng (mặc định 20 tin) và được trả lời lần lượt. Tin nhắn bị gửi trùng `message_id` chỉ xử lý một lần.
+- **Nhóm** (`chat_type = GROUP`, Beta): bot trả lời vào `chat.id` của nhóm. Mỗi tin nhắn được gắn tên người gửi (`Lan: ...`) để GLM biết ai đang nói. Có thể giới hạn bằng `GROUP_TRIGGERS`.
+- Câu trả lời dài được cắt thành nhiều tin, mỗi tin ≤ 2000 ký tự. Gửi với `parse_mode=markdown`.
+- Lệnh `/reset` xóa ngữ cảnh cuộc trò chuyện.
+- Ảnh, sticker, thoại, tệp: chat 1-1 nhận một câu báo "chỉ đọc được chữ", còn trong nhóm thì bỏ qua.
+
+## 1. Tạo bot và lấy token
+
+1. Trong app Zalo, tìm OA **Zalo Bot Manager** và chọn **Tạo bot**. Tên bot phải bắt đầu bằng `Bot`, ví dụ `Bot MyShop`.
+2. Zalo gửi **Bot Token** qua tin nhắn. Điền token vào `ZALO_BOT_TOKEN`.
+
+## 2. Cài đặt
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+cp .env.example .env
+```
+
+Điền vào `.env`:
+
+| Biến | Giá trị |
+|---|---|
+| `ZALO_BOT_TOKEN` | Token từ bước 1 |
+| `ZALO_WEBHOOK_SECRET` | `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'` |
+| `OPENAI_API_KEY` | Key GLM, lấy giống `agent-assistant-graduation/.env` |
+| `GROUP_TRIGGERS` | (tùy chọn) ví dụ `@Bot MyShop,bot ơi` |
+
+## 3. Chạy và đăng ký webhook
+
+Zalo chỉ gọi được **URL HTTPS công khai**. Khi chạy ở máy local, dùng Cloudflare Tunnel:
+
+```bash
+.venv/bin/python -m zalo_agent                          # terminal 1: server ở 127.0.0.1:8790
+cloudflared tunnel --url http://localhost:8790          # terminal 2: in ra https://xxx.trycloudflare.com
+.venv/bin/python -m zalo_agent setup https://xxx.trycloudflare.com   # gọi getMe + setWebhook
+.venv/bin/python -m zalo_agent check                    # getMe, getWebhookInfo, testWebhook, GLM
+```
+
+`setup` tự thêm `/webhook`, in thông tin bot (kèm `can_join_groups`) và kết quả `verification` mà Zalo trả về. `check` in ✓ hoặc ✗ cho từng phần và trả mã thoát khác 0 nếu có lỗi. Lưu ý: `testWebhook` bị giới hạn số lần gọi mỗi ngày (lỗi 426).
+
+URL của quick tunnel đổi mỗi lần chạy lại `cloudflared`, nên mỗi lần đổi phải chạy lại `setup`. Khi deploy lâu dài, dùng tunnel có tên hoặc domain riêng (xem mục 5).
+
+## 4. Thêm bot vào nhóm chat Zalo
+
+Tài liệu Zalo xác nhận bot làm việc được với nhóm (**Beta**). Gói miễn phí cho tối đa **3 nhóm**, 50 người dùng và 3.000 tin nhắn mỗi tháng. Tuy vậy, tài liệu **không mô tả cách thêm bot vào nhóm**. Hãy làm như sau và kiểm tra:
+
+1. Chạy `python -m zalo_agent check` và xem dòng `can_join_groups`.
+   - Nếu `false`: mở **Zalo Bot Creator** (OA Zalo Bot Manager → menu) → chọn bot → **Thiết lập**, tìm tùy chọn cho phép bot vào nhóm.
+2. Trong app Zalo, mở nhóm → **Thêm thành viên** → tìm tên bot (`Bot ...`) và thêm vào.
+3. Nhắn trong nhóm. Log server sẽ hiện `Nhận message.text.received ... (GROUP)`, nghĩa là webhook đã nhận được sự kiện từ nhóm.
+4. Nếu chỉ nhận được tin nhắn có @nhắc bot, hoặc muốn bot chỉ trả lời khi được gọi, đặt `GROUP_TRIGGERS`. Tin nhắn không có từ kích hoạt vẫn được lưu làm ngữ cảnh.
+
+Một số mã lỗi khi gửi tin: `422` là bot không được phép gửi tới `chat_id` đó (ví dụ bot đã bị xóa khỏi nhóm), `429` là đã hết hạn mức tin nhắn của tháng. Các lỗi này được ghi vào log.
+
+## 5. Deploy bằng Docker
+
+```bash
+docker compose up -d --build     # cổng 127.0.0.1:8790, đặt sau Nginx hoặc Cloudflare Tunnel (HTTPS)
+docker compose exec app python -m zalo_agent setup https://zalo-bot.your-domain.com
+```
+
+## Test
+
+```bash
+.venv/bin/pytest -q
+```
+
+Các test gửi webhook thật vào app, còn Zalo Bot API và GLM được giả lập bằng `respx`.
