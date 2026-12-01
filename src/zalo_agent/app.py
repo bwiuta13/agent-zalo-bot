@@ -185,13 +185,16 @@ def create_app(s: Settings | None = None) -> FastAPI:
                     log.info("Tool %s chat %s -> ok=%s", name, chat_id, result.get("ok"))
                     messages.append({"role": "tool", "tool_call_id": call.get("id") or "",
                                      "content": json.dumps(result, ensure_ascii=False)})
-            if answer or ctx.sticker:
-                record = (answer + (f"\n[gửi sticker: {STICKERS[ctx.sticker][1]}]" if ctx.sticker else "")).strip()
+            if answer or ctx.sticker or ctx.cards:
+                record = ("\n".join(ctx.cards) + "\n" + answer
+                          + (f"\n[gửi sticker: {STICKERS[ctx.sticker][1]}]" if ctx.sticker else "")).strip()
                 history[chat_id].append({"role": "assistant", "content": record})
                 env.db.execute("INSERT INTO messages (chat_id, chat_type, sender_name, is_bot, text, ts) "
                                "VALUES (?, ?, 'Bot', 1, ?, ?)", (chat_id, chat_type, record, int(time.time())))
                 env.db.commit()
-            text = answer or ("" if ctx.sticker else LLM_ERROR_TEXT)
+            for card in ctx.cards:  # thẻ định dạng sẵn (vd thời tiết) gửi trước lời của GLM
+                await send(env, chat_id, card)
+            text = answer or ("" if ctx.sticker or ctx.cards else LLM_ERROR_TEXT)
             if text:
                 await send(env, chat_id, text)
             if ctx.sticker:  # gửi sau tin chữ, tối đa 1 sticker mỗi lượt (mỗi sticker tính vào hạn mức tin)

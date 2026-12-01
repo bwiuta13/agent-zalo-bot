@@ -119,7 +119,27 @@ async def get_weather(ctx: Ctx, args: dict) -> dict:
     weather = await fetch_weather(ctx.env, place[1], place[2], day)
     if not weather:
         return {"ok": False, "error": "Chưa lấy được thời tiết"}
-    return {"ok": True, "place": place[0], **({"note": "toạ độ ước lượng"} if estimated else {}), **weather}
+    # Thẻ thời tiết dựng sẵn bằng rich text của Zalo (parse_mode markdown: # tiêu đề, {big}, {red}/{orange}/{green})
+    w, when_day = weather, datetime.strptime(day, "%Y-%m-%d") if day else datetime.fromtimestamp(ctx.now_ts, VN_TZ)
+    rain, hi, uv = w["rain_chance"] or 0, w["max"], w["uv_max"] or 0
+    color = lambda v, warn, bad: "red" if v >= bad else "orange" if v >= warn else "green"  # noqa: E731
+    uv_label = "rất cao" if uv >= 8 else "cao" if uv >= 6 else "trung bình" if uv >= 3 else "thấp"
+    lines = [f"# 📍 {place[0]}",
+             f"{'Hôm nay' if not day else 'Dự báo'} {WEEKDAYS[when_day.weekday()]} {when_day:%d/%m}"
+             + (" · toạ độ ước lượng" if estimated else ""), ""]
+    if "now_temp" in w:
+        lines += [f"{{big}}{w['now']} · {w['now_temp']:.0f}°C{{/big}}",
+                  f"🥵 Cảm giác như **{w['feels_like']:.0f}°C** · 💧 Độ ẩm **{w['humidity']}%**"]
+    else:
+        lines.append(f"{{big}}{w['forecast']}{{/big}}")
+    lines += [f"🌡️ Nhiệt độ: **{w['min']:.0f}°C → {{{color(hi, 32, 35)}}}{hi:.0f}°C{{/{color(hi, 32, 35)}}}**",
+              f"☔ Khả năng mưa: **{{{color(rain, 40, 70)}}}{rain}%{{/{color(rain, 40, 70)}}}**",
+              f"🔆 Chỉ số UV: **{{{color(uv, 6, 8)}}}{uv:.0f} ({uv_label}){{/{color(uv, 6, 8)}}}**"]
+    ctx.cards.append("\n".join(lines))
+    return {"ok": True, "place": place[0], **({"note": "toạ độ ước lượng"} if estimated else {}), **weather,
+            "reply_rule": "Thẻ thời tiết đầy đủ số liệu đã được tự gửi ngay trước câu trả lời. Chỉ viết thêm 1-2 câu "
+                          "ngắn, vui, có lời khuyên cụ thể (ô, áo mưa, kem chống nắng, áo khoác...). KHÔNG lặp lại "
+                          "các con số trong thẻ."}
 
 
 @tool("configure_chat",

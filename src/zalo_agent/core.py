@@ -11,7 +11,7 @@ import logging
 import re
 import sqlite3
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -62,6 +62,7 @@ class Ctx:
     sender_name: str
     now_ts: int
     sticker: str | None = None  # send_sticker đặt vào, gửi sau tin chữ
+    cards: list[str] = field(default_factory=list)  # tin định dạng sẵn (vd thẻ thời tiết), gửi trước tin chữ
 
 
 def parse_ts(value) -> int | None:

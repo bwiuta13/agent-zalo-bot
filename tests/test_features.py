@@ -459,3 +459,17 @@ def test_other_groups_of_alt_account_not_stored(zalo, tmp_path):
         assert wait_for(lambda: [r[2] for r in chat_rows(p) if r[0].startswith("zca:")]
                         == ["@Bot Bwiuta Agent không khớp nhóm nào"])
     assert db(p).execute("SELECT COUNT(*) FROM group_links").fetchone()[0] == 0
+
+
+def test_weather_card_sent_before_glm_comment(zalo, tmp_path):
+    zalo.get(WEATHER).respond(json=WEATHER_JSON)
+    run(zalo, str(tmp_path / "a.db"), [("thời tiết", "Lan", "u1", [
+        glm_reply(tool="get_weather", args={}), glm_reply("Nhớ mang ô nha các anh chị ☂️")])])
+    card, comment = [m for m in sent(zalo) if m["chat_id"] == "g1"]
+    assert card["parse_mode"] == "markdown" and card["text"].startswith("# 📍 TP. Hồ Chí Minh\nHôm nay ")
+    assert "{big}có mây ⛅ · 28°C{/big}" in card["text"]                     # 27.5 -> làm tròn
+    assert "☔ Khả năng mưa: **{red}85%{/red}**" in card["text"]               # >= 70% đỏ
+    assert "{orange}9 (rất cao){/orange}" not in card["text"] and "{red}9 (rất cao){/red}" in card["text"]
+    assert "**24°C → {green}31°C{/green}**" in card["text"]
+    assert comment["text"] == "Nhớ mang ô nha các anh chị ☂️"
+    assert "KHÔNG lặp lại" in tool_results(zalo)[0]["reply_rule"]
