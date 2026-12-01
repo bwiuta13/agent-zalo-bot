@@ -380,7 +380,7 @@ def test_group_auto_link_webhook_first_then_full_history(zalo, tmp_path):
         glm_reply("Dạ em đây"), glm_reply(tool="get_messages", args={"start_time": at(-1)}), glm_reply("Tóm tắt")])
     now_ms = int(time.time() * 1000) - 30_000  # mọi tin nằm trong quá khứ để get_messages (tới "bây giờ") thấy
     with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET))) as client:
-        ingest(client, "trước khi ghép nè", ts=now_ms - 60_000)            # nhóm chưa ghép -> zca:777
+        assert ingest(client, "trước khi ghép nè", ts=now_ms - 60_000).json()["skipped"] == "unlinked"  # không lưu
         post(client, event("@Bot Bwiuta Agent alo", msg_id="1", name="Tuấn Anh", sender="u1", date=now_ms, **G))
         ingest(client, "@Bot Bwiuta Agent alo", sender="9000", name="Tuấn Anh", ts=now_ms + 800)  # cùng tin -> ghép
         ingest(client, "Băng Phương iuuu Tuấn Anhh", ts=now_ms + 5000)    # tin không @bot, giờ vào đúng nhóm
@@ -390,7 +390,6 @@ def test_group_auto_link_webhook_first_then_full_history(zalo, tmp_path):
         time.sleep(0.2)
     assert db(p).execute("SELECT zca_thread_id, chat_id FROM group_links").fetchall()[0][:] == ("777", "g1")
     assert chat_rows(p) == [
-        ("g1", "Băng Phương", "trước khi ghép nè"),
         ("g1", "Tuấn Anh", "@Bot Bwiuta Agent alo"),            # chỉ còn 1 bản (của webhook)
         ("g1", "Băng Phương", "Băng Phương iuuu Tuấn Anhh"),
         ("g1", "Tuấn Anh", "@Bot Bwiuta Agent tóm tắt 1 tiếng qua")]
@@ -419,12 +418,15 @@ def test_group_auto_link_listener_first_and_dedupe_after_link(zalo, tmp_path):
     assert all(sid == "u1" for (sid,) in db(p).execute("SELECT sender_id FROM messages WHERE is_bot = 0"))
 
 
-def test_unlinked_listener_messages_stay_separate(zalo, tmp_path):
+def test_other_groups_of_alt_account_not_stored(zalo, tmp_path):
     p = str(tmp_path / "a.db")
     zalo.post(f"{ZALO}/getMe").respond(json={"ok": True, "result": {"display_name": "Bot Bwiuta Agent"}})
     with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET))) as client:
-        ingest(client, "tin nhóm khác bot không ở", thread="555")
+        assert ingest(client, "tin công việc nhóm khác", thread="555").json()["skipped"] == "unlinked"
+        # tin nhắc tên bot ở nhóm chưa ghép: giữ tạm để chờ ghép, quá 10 phút thì tự xóa
+        ingest(client, "@Bot Bwiuta Agent không khớp nhóm nào", thread="555", ts=int(time.time() * 1000))
+        ingest(client, "@Bot Bwiuta Agent cũ", thread="556", ts=int((time.time() - 700) * 1000))
         post(client, event("@Bot xin chào", msg_id="1", **G))
-        time.sleep(0.1)
-    assert ("zca:555", "Băng Phương", "tin nhóm khác bot không ở") in chat_rows(p)
+        assert wait_for(lambda: [r[2] for r in chat_rows(p) if r[0].startswith("zca:")]
+                        == ["@Bot Bwiuta Agent không khớp nhóm nào"])
     assert db(p).execute("SELECT COUNT(*) FROM group_links").fetchone()[0] == 0

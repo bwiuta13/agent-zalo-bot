@@ -51,6 +51,7 @@ Zalo Bot API chỉ gửi cho bot các tin có @bot. Service `listener/` (Bun + [
 > ⚠️ zca-js là API **không chính thức**, làm trái chính sách Zalo, và tài khoản phụ **có thể bị khóa**. Không dùng tài khoản chính. Hãy báo cho thành viên nhóm biết tin nhắn được lưu (7 ngày) để bot tóm tắt.
 
 - **Chỉ đọc:** listener không gửi tin, và bỏ qua tin nhắn riêng của tài khoản phụ. Bot vẫn trả lời bằng Zalo Bot API chính thức.
+- **Chỉ lưu nhóm có bot:** tài khoản phụ có thể ở nhiều nhóm khác. Với nhóm chưa ghép, agent chỉ giữ tạm những tin có nhắc tên bot (để ghép nhóm) và tự xóa sau 10 phút. Tin của các nhóm không có bot không bao giờ được lưu. Tin do chính tài khoản phụ gửi trong nhóm đã ghép vẫn được lưu.
 - **Tự ghép nhóm:** zca-js và Zalo Bot dùng hai hệ ID khác nhau. Khi có một tin @bot xuất hiện ở cả hai phía (cùng nội dung, lệch nhau dưới 120 giây), agent tự ghép hai ID, chuyển các tin đã lưu sang nhóm của bot và bỏ bản trùng. Vì vậy, sau khi thêm tài khoản phụ vào nhóm, chỉ cần một người @bot một lần.
 - **Lưu đăng nhập:** phiên đăng nhập nằm ở `data/zca/credentials.json` (quyền 600). Ai đọc được file này là vào được tài khoản phụ.
 

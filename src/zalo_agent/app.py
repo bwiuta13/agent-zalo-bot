@@ -224,6 +224,10 @@ def create_app(s: Settings | None = None) -> FastAPI:
             return {"ok": True, "skipped": "bot"}
         ts = int(data["ts"]) // 1000 if isinstance(data.get("ts"), (int, float)) and data["ts"] > 0 else int(time.time())
         link = env.db.execute("SELECT chat_id FROM group_links WHERE zca_thread_id = ?", (thread,)).fetchone()
+        if not link and not (state["bot_name"] and state["bot_name"] in text):
+            # Tài khoản phụ còn ở nhóm khác không có bot: không lưu. Nhóm chưa ghép chỉ giữ tin nhắc tên bot
+            # (đủ để ghép), và purge_old_messages xóa các tin chờ ghép đó sau UNLINKED_KEEP_SECONDS.
+            return {"ok": True, "skipped": "unlinked"}
         chat_id = link["chat_id"] if link else f"zca:{thread}"
         if env.db.execute("SELECT 1 FROM messages WHERE chat_id = ? AND text = ? AND ABS(ts - ?) <= ? LIMIT 1",
                           (chat_id, text, ts, LINK_WINDOW)).fetchone():

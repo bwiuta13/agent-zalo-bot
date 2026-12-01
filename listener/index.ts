@@ -1,7 +1,8 @@
 /**
  * Nghe tin nhắn NHÓM bằng tài khoản Zalo phụ (zca-js, API không chính thức) và chuyển sang agent.
  *
- * Chỉ đọc: không gửi tin, không xử lý tin nhắn riêng của tài khoản phụ.
+ * Chỉ đọc: không gửi tin, không xử lý tin nhắn riêng của tài khoản phụ. Tin nhóm do chính tài khoản phụ gửi
+ * vẫn được chuyển (đó cũng là nội dung nhóm). Agent chỉ lưu tin của nhóm đã ghép với bot.
  * Zalo Bot API chính thức chỉ nhận tin có @bot trong nhóm, service này bù phần còn lại để agent tóm tắt đủ.
  * Cảnh báo: zca-js làm trái chính sách Zalo, tài khoản phụ có thể bị khóa. Không dùng tài khoản chính.
  *
@@ -23,7 +24,7 @@ if (INGEST_SECRET.length < 16) {
     process.exit(1);
 }
 
-const zalo = new Zalo({ selfListen: false, checkUpdate: false, logging: false });
+const zalo = new Zalo({ selfListen: true, checkUpdate: false, logging: false });
 
 const api = existsSync(CREDENTIALS)
     ? await zalo.login(JSON.parse(readFileSync(CREDENTIALS, "utf8")))
@@ -55,7 +56,7 @@ const api = existsSync(CREDENTIALS)
 console.log(`Đã đăng nhập tài khoản phụ ${api.getOwnId()}`);
 
 api.listener.on("message", async (msg) => {
-    if (msg.type !== ThreadType.Group || msg.isSelf) return;
+    if (msg.type !== ThreadType.Group) return;
     const d = msg.data;
     const c = d.content as string | { title?: string; href?: string };
     const title = typeof c === "object" && c ? (c.title ?? "") : "";

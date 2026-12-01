@@ -23,6 +23,7 @@ SCHEMAS.append(
     "CREATE TABLE IF NOT EXISTS group_links (zca_thread_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, "
     "linked_ts INTEGER NOT NULL)")
 LINK_WINDOW = 120  # giây: cùng một tin @bot đến từ webhook và từ tài khoản phụ lệch nhau tối đa bấy nhiêu
+UNLINKED_KEEP_SECONDS = 600  # tin nhắc bot của nhóm chưa ghép chỉ giữ 10 phút để chờ ghép
 
 
 def try_link(db, text: str, ts: int) -> str | None:
@@ -143,4 +144,6 @@ async def send_sticker(ctx: Ctx, args: dict) -> dict:
 @job
 async def purge_old_messages(env: Env, now: datetime) -> None:
     env.db.execute("DELETE FROM messages WHERE ts < ?", (int(now.timestamp() - env.s.retention_days * 86400),))
+    env.db.execute("DELETE FROM messages WHERE chat_id LIKE 'zca:%' AND ts < ?",
+                   (int(now.timestamp()) - UNLINKED_KEEP_SECONDS,))
     env.db.commit()
