@@ -25,6 +25,10 @@ class Settings:
     system_prompt: str
     host: str
     port: int
+    db_path: str
+    reminder_hours: float
+    reminder_interval: float
+    retention_days: float
 
 
 def load_settings() -> Settings:
@@ -42,6 +46,10 @@ def load_settings() -> Settings:
         system_prompt=env("SYSTEM_PROMPT", "").strip(),
         host=env("HOST", "127.0.0.1"),
         port=int(env("PORT", "8790")),
+        db_path=env("DB_PATH", "data/zalo_agent.db"),
+        reminder_hours=float(env("REMINDER_HOURS_BEFORE", "3")),
+        reminder_interval=float(env("REMINDER_CHECK_SECONDS", "30")),
+        retention_days=float(env("MESSAGE_RETENTION_DAYS", "7")),
     )
 
 

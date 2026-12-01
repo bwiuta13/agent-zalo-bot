@@ -4,6 +4,9 @@
 name: agent-zalo-bot
 services:
   app:
+    build:
+      args:
+        APP_UID: "${APP_UID:-1000}"  # trùng UID user trên VM để ghi được ./data
     networks:
       default: {}
       tunnel:

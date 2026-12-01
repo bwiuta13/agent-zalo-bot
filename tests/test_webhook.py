@@ -16,13 +16,15 @@ GLM = "https://glm.test/v1"
 
 def settings(**kw) -> Settings:
     base = dict(zalo_token=TOKEN, webhook_secret=SECRET, base_url=GLM, api_key="k", model="z-ai/glm-5.3",
-                timeout=5, group_triggers=[], history_messages=20, system_prompt="", host="", port=0)
+                timeout=5, group_triggers=[], history_messages=20, system_prompt="", host="", port=0,
+                db_path=":memory:", reminder_hours=3, reminder_interval=0.05, retention_days=30)
     return Settings(**{**base, **kw})
 
 
-def event(text, chat_id="user1", chat_type="PRIVATE", msg_id="m1", name="Ted", event_name="message.text.received"):
+def event(text, chat_id="user1", chat_type="PRIVATE", msg_id="m1", name="Ted", event_name="message.text.received",
+          date=1):
     return {"event_name": event_name, "message": {
-        "message_id": msg_id, "date": 1, "message_type": "CHAT_TEXT",
+        "message_id": msg_id, "date": date, "message_type": "CHAT_TEXT",
         "from": {"id": "user1", "display_name": name, "is_bot": False},
         "chat": {"id": chat_id, "chat_type": chat_type}, "text": text}}
 
@@ -151,3 +153,194 @@ def test_long_answer_split_under_zalo_limit(zalo):
     chunks = [m["text"] for m in sent(zalo)]
     assert len(chunks) > 1 and all(0 < len(c) <= 2000 for c in chunks)
     assert "".join(chunks).replace("\n", "") == long.replace("\n", "")
+
+
+# ---------- Lịch hẹn: tool GLM + SQLite + nhắc trước 3 tiếng ----------
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+
+VN = timezone(timedelta(hours=7))
+
+
+def glm_reply(content="", tool=None, args=None, reasoning=None):
+    msg = {"role": "assistant", "content": content}
+    if tool:
+        msg["tool_calls"] = [{"id": "call_1", "type": "function",
+                              "function": {"name": tool, "arguments": json.dumps(args, ensure_ascii=False)}}]
+    if reasoning:
+        msg["reasoning_content"] = reasoning
+    return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+
+def at(hours):
+    return (datetime.now(VN) + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M")
+
+
+def rows(db_path):
+    db = sqlite3.connect(db_path)
+    db.row_factory = sqlite3.Row
+    return [dict(r) for r in db.execute("SELECT * FROM appointments ORDER BY id")]
+
+
+def reminders(mock):
+    return [m for m in sent(mock) if m["text"].startswith("⏰")]
+
+
+def wait_for(predicate, seconds=2.0):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not predicate():
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_create_appointment_saves_and_schedules_reminder_3h_before(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="create_appointment", reasoning="nghĩ...",
+                  args={"title": "Đi cà phê với Lan", "start_time": at(5), "place": "Highlands Q1"}),
+        glm_reply("Đã lưu lịch hẹn, mình sẽ nhắc trước 3 tiếng nhé!")])
+    with TestClient(create_app(settings(db_path=db_path))) as client:
+        post(client, event("Tối nay 5 tiếng nữa đi cà phê với Lan ở Highlands Q1 nhé"))
+        time.sleep(0.2)
+    [row] = rows(db_path)
+    assert (row["title"], row["place"], row["chat_id"]) == ("Đi cà phê với Lan", "Highlands Q1", "user1")
+    assert row["start_ts"] - row["remind_ts"] == 3 * 3600
+    assert row["reminded"] == 0
+    second = glm_calls(zalo)[1]["messages"]
+    assert second[-2]["tool_calls"][0]["function"]["name"] == "create_appointment"
+    assert second[-2]["reasoning_content"] == "nghĩ..."
+    tool_result = json.loads(second[-1]["content"])
+    assert tool_result["ok"] and tool_result["id"] == row["id"]
+    assert "Bây giờ là" in second[0]["content"]
+    assert sent(zalo)[-1]["text"] == "Đã lưu lịch hẹn, mình sẽ nhắc trước 3 tiếng nhé!"
+    assert not reminders(zalo)
+
+
+def test_reminder_sent_to_group_when_within_3h_and_only_once(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="create_appointment", args={"title": "Đi bida", "start_time": at(2)}),
+        glm_reply("Ok cả nhóm!")])
+    with TestClient(create_app(settings(db_path=db_path))) as client:
+        post(client, event("Bot ơi 2 tiếng nữa đi bida", chat_id="g1", chat_type="GROUP", name="Lan"))
+        assert wait_for(lambda: reminders(zalo))
+        time.sleep(0.2)
+    [msg] = reminders(zalo)
+    assert msg["chat_id"] == "g1"
+    assert "Đi bida" in msg["text"] and "Hẹn do Lan đặt" in msg["text"] and "còn khoảng 1 tiếng" in msg["text"]
+    assert rows(db_path)[0]["reminded"] == 1
+
+
+def test_reminder_survives_restart(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="create_appointment", args={"title": "Xem phim", "start_time": at(1)}), glm_reply("Ok")])
+    with TestClient(create_app(settings(db_path=db_path, reminder_interval=3600))) as client:
+        post(client, event("1 tiếng nữa xem phim"))
+    assert not reminders(zalo)  # app tắt trước lượt kiểm tra kế tiếp
+    with TestClient(create_app(settings(db_path=db_path))):
+        assert wait_for(lambda: reminders(zalo))
+    assert "Xem phim" in reminders(zalo)[0]["text"]
+
+
+def test_cancel_only_within_same_chat_and_cancelled_not_reminded(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="create_appointment", args={"title": "Ăn lẩu", "start_time": at(10)}), glm_reply("Ok"),
+        glm_reply(tool="cancel_appointment", args={"id": 1}), glm_reply("Không hủy được"),
+        glm_reply(tool="list_appointments", args={}), glm_reply("Có 1 lịch"),
+        glm_reply(tool="cancel_appointment", args={"id": 1}), glm_reply("Đã hủy")])
+    with TestClient(create_app(settings(db_path=db_path, reminder_hours=12))) as client:
+        post(client, event("hẹn ăn lẩu", msg_id="1"))
+        post(client, event("hủy lịch 1", chat_id="other", msg_id="2"))
+        post(client, event("lịch của mình?", msg_id="3"))
+        post(client, event("hủy lịch 1", msg_id="4"))
+        time.sleep(0.2)
+    results = [json.loads(c["messages"][-1]["content"]) for c in glm_calls(zalo)[1::2]]
+    assert results[1]["ok"] is False
+    assert [a["title"] for a in results[2]["appointments"]] == ["Ăn lẩu"]
+    assert results[3] == {"ok": True, "id": 1}
+    assert rows(db_path)[0]["cancelled"] == 1
+    assert not reminders(zalo)
+
+
+def test_past_or_invalid_time_rejected(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="create_appointment", args={"title": "Đi chơi", "start_time": at(-1)}), glm_reply("Giờ đã qua"),
+        glm_reply(tool="create_appointment", args={"title": "Đi chơi", "start_time": "tối mai"}), glm_reply("Sai")])
+    with TestClient(create_app(settings(db_path=db_path))) as client:
+        post(client, event("a", msg_id="1"))
+        post(client, event("b", msg_id="2"))
+    results = [json.loads(c["messages"][-1]["content"]) for c in glm_calls(zalo)[1::2]]
+    assert [r["ok"] for r in results] == [False, False]
+    assert rows(db_path) == []
+
+
+def test_tools_not_offered_on_last_round(zalo):
+    zalo.post(f"{GLM}/chat/completions").mock(
+        side_effect=[glm_reply(tool="list_appointments", args={})] * 4 + [glm_reply("Xong")])
+    with TestClient(create_app(settings())) as client:
+        post(client, event("lặp"))
+    calls = glm_calls(zalo)
+    assert len(calls) == 5 and "tools" in calls[0] and "tools" not in calls[-1]
+    assert sent(zalo)[-1]["text"] == "Xong"
+
+
+# ---------- Tóm tắt tin nhắn theo khoảng thời gian ----------
+def ms(hours):
+    return int((time.time() + hours * 3600) * 1000)
+
+
+def test_get_messages_returns_only_range_of_this_chat_in_order(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="get_messages", args={"start_time": at(-2)}),
+        glm_reply("Tóm tắt: Lan rủ đi ăn, Minh đồng ý.")])
+    with TestClient(create_app(settings(db_path=db_path, group_triggers=["tóm tắt"]))) as client:
+        g = dict(chat_id="g1", chat_type="GROUP")
+        post(client, event("tin cũ 5 tiếng trước", msg_id="1", name="Lan", date=ms(-5), **g))
+        post(client, event("tối nay đi ăn lẩu không", msg_id="2", name="Lan", date=ms(-1.5), **g))
+        post(client, event("", msg_id="3", name="Lan", date=ms(-1.2), event_name="message.image.received", **g))
+        post(client, event("ok đi", msg_id="4", name="Minh", date=ms(-1), **g))
+        post(client, event("tin ở chat khác", chat_id="g2", chat_type="GROUP", msg_id="5", date=ms(-1)))
+        assert not glm_calls(zalo)  # chưa ai gọi bot
+        post(client, event("bot tóm tắt 2 tiếng qua", msg_id="6", name="Hà", date=ms(0), **g))
+        time.sleep(0.2)
+    result = json.loads(glm_calls(zalo)[1]["messages"][-1]["content"])
+    lines = result["messages"].split("\n")
+    assert result["ok"] and result["count"] == 4
+    assert [line.split("] ", 1)[1] for line in lines] == [
+        "Lan: tối nay đi ăn lẩu không", "Lan: [gửi ảnh]", "Minh: ok đi", "Hà: bot tóm tắt 2 tiếng qua"]
+    assert "Tóm tắt" in sent(zalo)[-1]["text"]
+    system = glm_calls(zalo)[0]["messages"][0]["content"]
+    assert "get_messages" in system
+    # câu trả lời của bot cũng được lưu, lần tóm tắt sau sẽ thấy
+    stored = sqlite3.connect(db_path).execute("SELECT sender_name, is_bot FROM messages ORDER BY id DESC").fetchone()
+    assert tuple(stored) == ("Bot", 1)
+
+
+def test_get_messages_end_time_and_invalid(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="get_messages", args={"start_time": at(-4), "end_time": at(-2)}), glm_reply("A"),
+        glm_reply(tool="get_messages", args={"start_time": "hôm qua"}), glm_reply("B")])
+    g = dict(chat_id="g1", chat_type="GROUP")
+    with TestClient(create_app(settings(db_path=db_path, group_triggers=["tóm tắt"]))) as client:
+        post(client, event("sáng nay", msg_id="1", date=ms(-3), **g))
+        post(client, event("vừa xong", msg_id="2", date=ms(-0.5), **g))
+        post(client, event("tóm tắt khoảng 4-2 tiếng trước", msg_id="3", **g))
+        post(client, event("tóm tắt hôm qua", msg_id="4", **g))
+    r1 = json.loads(glm_calls(zalo)[1]["messages"][-1]["content"])
+    r2 = json.loads(glm_calls(zalo)[3]["messages"][-1]["content"])
+    assert r1["count"] == 1 and r1["messages"].endswith("Ted: sáng nay")
+    assert r2["ok"] is False
+
+
+def test_old_messages_purged_after_retention(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    with TestClient(create_app(settings(db_path=db_path, retention_days=7))) as client:
+        post(client, event("", msg_id="1", date=ms(-24 * 8), event_name="message.sticker.received", chat_type="GROUP"))
+        post(client, event("", msg_id="2", date=ms(-1), event_name="message.sticker.received", chat_type="GROUP"))
+        assert wait_for(lambda: len(sqlite3.connect(db_path).execute("SELECT id FROM messages").fetchall()) == 1)

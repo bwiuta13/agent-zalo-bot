@@ -14,7 +14,10 @@ Người dùng Zalo ◄── sendMessage(chat.id) ◄────────�
 - Mỗi cuộc trò chuyện (`chat.id`) có lịch sử riêng (mặc định 20 tin) và được trả lời lần lượt. Tin nhắn bị gửi trùng `message_id` chỉ xử lý một lần.
 - **Nhóm** (`chat_type = GROUP`, Beta): bot trả lời vào `chat.id` của nhóm. Mỗi tin nhắn được gắn tên người gửi (`Lan: ...`) để GLM biết ai đang nói. Có thể giới hạn bằng `GROUP_TRIGGERS`.
 - Câu trả lời dài được cắt thành nhiều tin, mỗi tin ≤ 2000 ký tự. Gửi với `parse_mode=markdown`.
-- Lệnh `/reset` xóa ngữ cảnh cuộc trò chuyện.
+- Lệnh `/reset` xóa ngữ cảnh cuộc trò chuyện. Tin nhắn đã lưu để tóm tắt và lịch hẹn không bị xóa.
+- **Lịch hẹn**: ví dụ "tối thứ 7 này 7h đi ăn lẩu ở Haidilao nhé". GLM gọi tool `create_appointment` và lưu lịch vào SQLite. **Trước giờ hẹn 3 tiếng**, bot tự nhắn nhắc vào đúng cuộc trò chuyện đó (1-1 hoặc nhóm). Đặt lịch khi chỉ còn dưới 3 tiếng thì bot nhắc ngay. Có thể hỏi "lịch hẹn của mình?" (`list_appointments`) hoặc "hủy lịch 2" (`cancel_appointment`). Mỗi cuộc trò chuyện chỉ thấy và hủy được lịch của chính nó. Lịch nằm trên volume `data/`, nên restart container vẫn nhắc đúng giờ.
+- **Tóm tắt tin nhắn**: mọi tin nhắn bot nhận được (chữ, link, và dạng mô tả `[gửi ảnh]`, `[gửi tệp] ...`) đều được lưu kèm tên người gửi và thời gian. Ví dụ "tóm tắt nhóm từ sáng tới giờ" hoặc "tóm tắt 3 tiếng qua": GLM tự quy đổi ra mốc giờ, gọi `get_messages(start_time, end_time)` rồi tóm tắt theo ý chính, quyết định và việc cần làm. Mỗi lần lấy tối đa 600 tin hoặc 60.000 ký tự, ưu tiên tin mới nhất. Tin nhắn tự xóa sau **7 ngày** (`MESSAGE_RETENTION_DAYS`).
+  - Bot chỉ tóm tắt được tin nhắn mà webhook đã nhận, tính từ lúc bật webhook. Trong nhóm, nếu Zalo chỉ gửi webhook khi bot được @nhắc thì phần tóm tắt nhóm sẽ thiếu tin.
 - Ảnh, sticker, thoại, tệp: chat 1-1 nhận một câu báo "chỉ đọc được chữ", còn trong nhóm thì bỏ qua.
 
 ## 1. Tạo bot và lấy token
