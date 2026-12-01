@@ -35,7 +35,7 @@ Trong nhóm phải **nhắc tên bot** (`@Tên bot`) thì bot mới nhận đư�
 | Quay số | `@Bot chọn 1 người trả tiền nước: Lan, Minh, Phương`, `@Bot chia 8 người thành 2 đội`, tung xu, xúc xắc. Dùng số ngẫu nhiên thật (`secrets`), GLM không tự nghĩ ra kết quả. |
 | Đố vui | `@Bot đố đi` → `@Bot đáp án là Hà Nội` (so khớp không phân biệt dấu, người trả lời đúng đầu tiên được 1 điểm), `@Bot bảng xếp hạng tuần` |
 | Sổ tay nhóm | `@Bot ghi nhớ: pass wifi nhà Lan là abc123` → `@Bot pass wifi nhà Lan?` |
-| Thời tiết | `@Bot thời tiết Hà Nội hôm nay?` (Open-Meteo, miễn phí, không cần key) |
+| Thời tiết | `@Bot thời tiết Hà Nội hôm nay?`, `@Bot mai Phú Nhuận có mưa không?`, `@Bot Quận 7 chiều nay nóng không?`: theo thành phố hoặc quận/huyện, hôm nay hoặc tới 6 ngày tới (Open-Meteo, miễn phí, không cần key). Quận trùng tên được lọc theo tỉnh/thành; nơi không tìm được theo tên (vd Quận 7) thì GLM dùng tọa độ ước lượng. |
 | Bản tin sáng | `@Bot bật bản tin sáng 7h ở Hà Nội`: mỗi sáng GLM viết lời chào hợp với thứ trong tuần, thời tiết kèm lời khuyên (ô, áo mưa, kem chống nắng...), việc trong ngày, sinh nhật và một câu chúc |
 | Tổng kết tuần | `@Bot bật tổng kết tuần tối chủ nhật 20h`: lịch hẹn, bình chọn, nhắc việc tuần tới, người dẫn đầu đố vui |
 | Đố vui hằng ngày | `@Bot bật đố vui mỗi ngày lúc 12h`: ra câu mới và công bố đáp án câu chưa ai giải |

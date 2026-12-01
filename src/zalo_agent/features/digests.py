@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from ..core import SCHEMAS, VN_TZ, WEEKDAYS, Ctx, Env, due_daily, job, llm_text, send, tool, when
+from ..core import SCHEMAS, VN_TZ, WEEKDAYS, Ctx, Env, due_daily, fold, job, llm_text, send, tool, when
 from .fun import leaderboard, new_quiz
 from .polls import poll_summary
 
@@ -33,34 +33,46 @@ WEATHER_CODES = {0: "trời quang ☀️", 1: "ít mây 🌤️", 2: "có mây �
 SETTINGS_FIELDS = "morning_on, morning_time, city, lat, lon, weekly_on, weekly_day, weekly_time, quiz_on, quiz_time"
 
 
-async def geocode(env: Env, city: str) -> tuple[str, float, float] | None:
+async def geocode(env: Env, place: str, province: str | None = None) -> tuple[str, float, float] | None:
+    """Tên địa danh -> (tên, vĩ độ, kinh độ). Có province thì chỉ nhận kết quả thuộc đúng tỉnh/thành đó
+    (vd "Phú Nhuận" + "Hồ Chí Minh" không bị lấy nhầm xã Phú Nhuận ở Đà Nẵng)."""
     try:
         resp = await env.client.get("https://geocoding-api.open-meteo.com/v1/search",
-                                    params={"name": city, "count": 1, "language": "vi"}, timeout=15)
-        hit = (resp.json().get("results") or [None])[0]
+                                    params={"name": place, "count": 10, "language": "vi"}, timeout=15)
+        hits = resp.json().get("results") or []
     except (httpx.HTTPError, ValueError) as e:
         log.warning("Geocoding lỗi: %s", type(e).__name__)
         return None
-    return (hit["name"], hit["latitude"], hit["longitude"]) if hit else None
+    if province:
+        # So khớp không dấu, bỏ khoảng trắng: "Hà Nội" ~ "Hanoi", "Hồ Chí Minh" ~ "Thành phố Hồ Chí Minh"
+        want = fold(province).replace(" ", "").replace("thanhpho", "").replace("tinh", "")
+        hits = [h for h in hits if want and want in fold(h.get("admin1", "") + " " + h.get("admin2", "")).replace(" ", "")]
+    hit = next((h for h in hits if h.get("country_code") == "VN"), hits[0] if hits else None)
+    return (hit["name"] + (f", {hit['admin1']}" if province and hit.get("admin1") else ""),
+            hit["latitude"], hit["longitude"]) if hit else None
 
 
-async def fetch_weather(env: Env, lat: float, lon: float) -> dict | None:
+async def fetch_weather(env: Env, lat: float, lon: float, day: str | None = None) -> dict | None:
+    """Thời tiết một ngày (mặc định hôm nay, tối đa 7 ngày tới). Hôm nay thì kèm số liệu lúc này."""
     try:
         resp = await env.client.get("https://api.open-meteo.com/v1/forecast", timeout=15, params={
-            "latitude": lat, "longitude": lon, "timezone": "Asia/Ho_Chi_Minh", "forecast_days": 1,
+            "latitude": lat, "longitude": lon, "timezone": "Asia/Ho_Chi_Minh",
+            **({"start_date": day, "end_date": day} if day else {"forecast_days": 1}),
             "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code",
             "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max"})
         data = resp.json()
-        cur, day = data["current"], {k: v[0] for k, v in data["daily"].items()}
+        cur, daily = data["current"], {k: v[0] for k, v in data["daily"].items()}
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
         log.warning("Lấy thời tiết lỗi: %s", type(e).__name__)
         return None
-    return {"now_temp": cur["temperature_2m"], "feels_like": cur["apparent_temperature"],
-            "humidity": cur["relative_humidity_2m"],
-            "now": WEATHER_CODES.get(cur["weather_code"], "thời tiết thay đổi"),
-            "today": WEATHER_CODES.get(day["weather_code"], "thời tiết thay đổi"),
-            "min": day["temperature_2m_min"], "max": day["temperature_2m_max"],
-            "rain_chance": day["precipitation_probability_max"], "uv_max": day["uv_index_max"]}
+    today = not day or day == datetime.now(VN_TZ).strftime("%Y-%m-%d")
+    return {**({"now_temp": cur["temperature_2m"], "feels_like": cur["apparent_temperature"],
+                "humidity": cur["relative_humidity_2m"],
+                "now": WEATHER_CODES.get(cur["weather_code"], "thời tiết thay đổi")} if today else {}),
+            "date": daily.get("time"), "today" if today else "forecast": WEATHER_CODES.get(daily["weather_code"],
+                                                                                            "thời tiết thay đổi"),
+            "min": daily["temperature_2m_min"], "max": daily["temperature_2m_max"],
+            "rain_chance": daily["precipitation_probability_max"], "uv_max": daily["uv_index_max"]}
 
 
 def chat_settings(env: Env, chat_id: str) -> dict:
@@ -73,25 +85,49 @@ def chat_settings(env: Env, chat_id: str) -> dict:
     return data
 
 
-@tool("get_weather", "Xem thời tiết hôm nay của một thành phố (mặc định thành phố đã cài cho cuộc trò chuyện).",
-      {"city": {"type": "string"}})
+@tool("get_weather",
+      "Xem thời tiết một ngày (hôm nay hoặc tối đa 6 ngày tới) ở một nơi: thành phố, quận/huyện, phường... Bỏ trống "
+      "place = nơi đã cài cho cuộc trò chuyện. Hỏi quận/huyện thì truyền thêm province để không nhầm nơi trùng tên. "
+      "Nếu báo không tìm thấy (vd 'Quận 7'), gọi lại kèm lat/lon ước lượng của nơi đó.",
+      {"place": {"type": "string", "description": "Tên nơi, vd 'Đà Lạt', 'Phú Nhuận', 'Cầu Giấy'"},
+       "province": {"type": "string", "description": "Tỉnh/thành chứa nơi đó, vd 'Hồ Chí Minh', 'Hà Nội'"},
+       "date": {"type": "string", "description": "YYYY-MM-DD, bỏ trống = hôm nay"},
+       "lat": {"type": "number", "description": "Vĩ độ ước lượng, chỉ dùng khi không tìm thấy theo tên"},
+       "lon": {"type": "number", "description": "Kinh độ ước lượng, chỉ dùng khi không tìm thấy theo tên"}})
 async def get_weather(ctx: Ctx, args: dict) -> dict:
-    if args.get("city"):
-        place = await geocode(ctx.env, str(args["city"]))
+    today = datetime.fromtimestamp(ctx.now_ts, VN_TZ).date()
+    day = None
+    if args.get("date"):
+        try:
+            wanted = datetime.strptime(str(args["date"]).strip(), "%Y-%m-%d").date()
+        except ValueError:
+            return {"ok": False, "error": "date phải dạng YYYY-MM-DD"}
+        if not 0 <= (wanted - today).days <= 6:
+            return {"ok": False, "error": "Chỉ xem được từ hôm nay tới 6 ngày tới"}
+        day = wanted.isoformat()
+    name = str(args.get("place") or args.get("city") or "").strip()
+    lat, lon = args.get("lat"), args.get("lon")
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)) and -90 <= lat <= 90 and -180 <= lon <= 180:
+        place, estimated = (name or "vị trí ước lượng", float(lat), float(lon)), True
+    elif name:
+        place, estimated = await geocode(ctx.env, name, str(args.get("province") or "") or None), False
         if not place:
-            return {"ok": False, "error": "Không tìm thấy thành phố này"}
+            return {"ok": False, "error": "Không tìm thấy nơi này theo tên. Gọi lại kèm lat/lon ước lượng nếu biết."}
     else:
         cfg = chat_settings(ctx.env, ctx.chat_id)
-        place = (cfg["city"], cfg["lat"], cfg["lon"])
-    weather = await fetch_weather(ctx.env, place[1], place[2])
-    return {"ok": True, "city": place[0], **weather} if weather else {"ok": False, "error": "Chưa lấy được thời tiết"}
+        place, estimated = (cfg["city"], cfg["lat"], cfg["lon"]), False
+    weather = await fetch_weather(ctx.env, place[1], place[2], day)
+    if not weather:
+        return {"ok": False, "error": "Chưa lấy được thời tiết"}
+    return {"ok": True, "place": place[0], **({"note": "toạ độ ước lượng"} if estimated else {}), **weather}
 
 
 @tool("configure_chat",
       "Bật/tắt và hẹn giờ các tin tự động cho cuộc trò chuyện này: bản tin buổi sáng (thời tiết + việc trong ngày + "
       "lời chúc), tổng kết tuần, đố vui hằng ngày. Chỉ truyền các mục muốn đổi.",
       {"morning_bulletin": {"type": "boolean"}, "morning_time": {"type": "string", "description": "HH:MM"},
-       "city": {"type": "string", "description": "Thành phố lấy thời tiết"},
+       "city": {"type": "string", "description": "Thành phố/quận lấy thời tiết"},
+       "province": {"type": "string", "description": "Tỉnh/thành chứa city nếu city là quận/huyện"},
        "weekly_summary": {"type": "boolean"},
        "weekly_day": {"type": "integer", "description": "0=Thứ Hai ... 6=Chủ Nhật"},
        "weekly_time": {"type": "string", "description": "HH:MM"},
@@ -112,9 +148,9 @@ async def configure_chat(ctx: Ctx, args: dict) -> dict:
             return {"ok": False, "error": "weekly_day từ 0 (Thứ Hai) đến 6 (Chủ Nhật)"}
         cfg["weekly_day"] = int(args["weekly_day"])
     if args.get("city"):
-        place = await geocode(ctx.env, str(args["city"]))
+        place = await geocode(ctx.env, str(args["city"]), str(args.get("province") or "") or None)
         if not place:
-            return {"ok": False, "error": "Không tìm thấy thành phố này"}
+            return {"ok": False, "error": "Không tìm thấy nơi này"}
         cfg["city"], cfg["lat"], cfg["lon"] = place
     fields = SETTINGS_FIELDS.split(", ")
     ctx.env.db.execute(

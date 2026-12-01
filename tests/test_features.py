@@ -319,7 +319,36 @@ def test_get_weather_tool(zalo, tmp_path):
         ("thời tiết", "Lan", "u1", [glm_reply(tool="get_weather", args={}), glm_reply("ok")]),
         ("ở Atlantis", "Lan", "u1", [glm_reply(tool="get_weather", args={"city": "Atlantis"}), glm_reply("ok")])])
     here, nowhere = tool_results(zalo)
-    assert here["city"] == "TP. Hồ Chí Minh" and here["max"] == 31.2 and nowhere["ok"] is False
+    assert here["place"] == "TP. Hồ Chí Minh" and here["max"] == 31.2 and nowhere["ok"] is False
+
+
+PHU_NHUAN = {"results": [
+    {"name": "Phú Nhuận", "admin1": "Đà Nẵng", "country_code": "VN", "latitude": 15.8, "longitude": 108.117},
+    {"name": "Phú Nhuận", "admin1": "Thành phố Hồ Chí Minh", "country_code": "VN", "latitude": 10.8, "longitude": 106.68}]}
+
+
+def test_weather_district_with_province_estimate_and_date(zalo, tmp_path):
+    zalo.get(GEO).mock(side_effect=lambda req: httpx.Response(200, json=PHU_NHUAN if "Ph" in req.url.params["name"]
+                                                                   else {"results": []}))
+    weather = zalo.get(WEATHER).respond(json=WEATHER_JSON)
+    tomorrow = (datetime.now(VN) + timedelta(days=1)).strftime("%Y-%m-%d")
+    run(zalo, str(tmp_path / "a.db"), [
+        ("Phú Nhuận", "Lan", "u1", [glm_reply(tool="get_weather", args={"place": "Phú Nhuận", "province": "Hồ Chí Minh"}),
+                                    glm_reply("ok")]),
+        ("Q7", "Lan", "u1", [glm_reply(tool="get_weather", args={"place": "Quận 7", "province": "Hồ Chí Minh"}),
+                             glm_reply("ok")]),
+        ("Q7 lại", "Lan", "u1", [glm_reply(tool="get_weather", args={"place": "Quận 7", "lat": 10.73, "lon": 106.72,
+                                                                     "date": tomorrow}), glm_reply("ok")]),
+        ("10 ngày", "Lan", "u1", [glm_reply(tool="get_weather", args={"date": "2099-01-01"}), glm_reply("ok")]),
+    ])
+    pn, q7_miss, q7, far = tool_results(zalo)
+    assert pn["place"] == "Phú Nhuận, Thành phố Hồ Chí Minh" and "now_temp" in pn and pn["today"].startswith("mưa")
+    assert q7_miss["ok"] is False and "lat/lon" in q7_miss["error"]
+    assert q7["place"] == "Quận 7" and q7["note"] == "toạ độ ước lượng" and "now_temp" not in q7 and "forecast" in q7
+    assert far["ok"] is False
+    params = [c.request.url.params for c in weather.calls]
+    assert params[0]["latitude"] == "10.8" and params[0]["forecast_days"] == "1"
+    assert params[1]["latitude"] == "10.73" and params[1]["start_date"] == params[1]["end_date"] == tomorrow
 
 
 def test_weekly_summary_and_daily_quiz_jobs(zalo, tmp_path):
