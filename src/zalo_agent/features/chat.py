@@ -72,7 +72,8 @@ async def get_messages(ctx: Ctx, args: dict) -> dict:
 
 @tool("set_address",
       "Lưu cách NGƯỜI VỪA NHẮN muốn được gọi (chỉ áp dụng cho chính người đó, không đặt hộ người khác). "
-      "Gọi khi họ tự báo, ví dụ 'gọi anh là anh nhé', 'em là chị Lan', 'mình là nữ'. "
+      "CHỈ gọi khi họ NÓI RÕ muốn được gọi thế nào, ví dụ 'gọi anh là anh nhé', 'em là chị Lan', 'mình là nữ'. "
+      "Việc họ tự xưng 'em'/'anh' trong câu bình thường (vd 'sinh nhật em 12/3') KHÔNG phải là yêu cầu đổi cách gọi. "
       "pronoun='anh/chị' để xóa và quay về cách gọi mặc định.",
       {"pronoun": {"type": "string", "enum": ["anh", "chị", "em", "cô", "chú", "bác", "ông", "bà", "anh/chị"],
                    "description": "Cách gọi người đó"},
