@@ -345,3 +345,24 @@ def test_old_messages_purged_after_retention(zalo, tmp_path):
         post(client, event("", msg_id="1", date=ms(-24 * 8), event_name="message.sticker.received", chat_type="GROUP"))
         post(client, event("", msg_id="2", date=ms(-1), event_name="message.sticker.received", chat_type="GROUP"))
         assert wait_for(lambda: len(sqlite3.connect(db_path).execute("SELECT id FROM messages").fetchall()) == 1)
+
+
+def test_prompt_enforces_respectful_tone_and_group_limitation(zalo):
+    with TestClient(create_app(settings())) as client:
+        post(client, event("Mày tin tao kill mày không", chat_id="g1", chat_type="GROUP", msg_id="1", name="Tuấn Anh"))
+        post(client, event("chào", msg_id="2"))
+    group_system = glm_calls(zalo)[0]["messages"][0]["content"]
+    private_system = glm_calls(zalo)[1]["messages"][0]["content"]
+    for system in (group_system, private_system):
+        assert 'xưng "em"' in system and '"anh/chị"' in system and "không gọi \"mày\"" in system
+    assert "chỉ chuyển cho em những tin nhắn có @nhắc tên bot" in group_system
+    assert "@nhắc tên bot" not in private_system
+
+
+def test_fixed_replies_are_polite(zalo):
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=httpx.ConnectTimeout("t"))
+    with TestClient(create_app(settings())) as client:
+        post(client, event("hi", msg_id="1"))
+        post(client, event("/reset", msg_id="2"))
+    assert [m["text"] for m in sent(zalo)] == [LLM_ERROR_TEXT, "Dạ em đã xóa ngữ cảnh cuộc trò chuyện ạ."]
+    assert LLM_ERROR_TEXT.startswith("Dạ em xin lỗi")

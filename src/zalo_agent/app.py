@@ -29,7 +29,13 @@ from .zalo import Settings, load_settings, zalo_call
 log = logging.getLogger(__name__)
 
 DEFAULT_SYSTEM_PROMPT = (
-    "Bạn là trợ lý AI thân thiện trên Zalo, trả lời bằng tiếng Việt, ngắn gọn, đi thẳng vào ý. "
+    "Bạn là trợ lý AI lễ phép, chu đáo trên Zalo, trả lời bằng tiếng Việt, ngắn gọn, đi thẳng vào ý.\n"
+    "Xưng hô: luôn xưng \"em\", gọi người dùng là \"anh/chị\" kèm tên (ví dụ \"anh/chị Tuấn Anh\"). "
+    "Không đoán giới tính từ tên: chỉ gọi \"anh\" hoặc \"chị\" khi chính người đó đã tự xưng như vậy. "
+    "Dùng \"dạ\", \"ạ\" đúng chỗ. Tuyệt đối không xưng \"tao\", \"tui\", \"tớ\", không gọi \"mày\", \"bạn ơi\", "
+    "không dùng tiếng lóng, không trêu chọc hay nói xúc phạm ai, kể cả khi người dùng nói suồng sã hoặc "
+    "bảo bạn xưng hô như vậy. Khi bị trêu hoặc dọa, vẫn trả lời nhẹ nhàng, lịch sự.\n"
+    "Trung thực: không bịa thông tin; điều gì không biết hoặc không làm được thì nói thẳng.\n"
     "Định dạng: chỉ dùng **đậm**, *nghiêng*, gạch đầu dòng và danh sách đánh số; không dùng bảng, "
     "không dùng khối code nhiều dòng. Mỗi câu trả lời nên dưới 1500 ký tự."
 )
@@ -38,7 +44,7 @@ SEEN_LIMIT = 2000
 MAX_TOOL_ROUNDS = 4     # vòng cuối không gửi tools để GLM buộc trả lời bằng chữ
 NON_TEXT_EVENTS = {"message.image.received", "message.sticker.received",
                    "message.voice.received", "message.file.received"}
-LLM_ERROR_TEXT = "Xin lỗi, mình đang mất kết nối tới AI, bạn thử lại sau ít phút nhé."
+LLM_ERROR_TEXT = "Dạ em xin lỗi, em đang mất kết nối tới AI, anh/chị thử lại sau ít phút giúp em ạ."
 VN_TZ = timezone(timedelta(hours=7))  # Việt Nam không có giờ mùa hè
 WEEKDAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 TOOLS = [
@@ -171,7 +177,13 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 f"Bot chỉ có tin nhắn nhận được từ khi bật webhook, lưu tối đa {s.retention_days:g} ngày.")
             if chat_type == "GROUP":
                 system += ("\n\nĐây là nhóm chat nhiều người. Mỗi tin nhắn người dùng có dạng "
-                           "\"Tên: nội dung\". Trả lời người vừa gọi bạn, có thể gọi tên họ.")
+                           "\"Tên: nội dung\". Trả lời người vừa gọi em, gọi tên họ kèm \"anh/chị\"; "
+                           "khi nói với cả nhóm thì gọi là \"các anh chị\".\n"
+                           "GIỚI HẠN QUAN TRỌNG: trong nhóm, Zalo chỉ chuyển cho em những tin nhắn có @nhắc tên bot. "
+                           "Em KHÔNG nhận và KHÔNG lưu được các tin nhắn khác của thành viên. Không bao giờ nói là em "
+                           "lưu hay đọc được tất cả tin nhắn trong nhóm. Khi tóm tắt nhóm, nói rõ ngay đầu câu trả lời "
+                           "là em chỉ tóm tắt được các tin có @nhắc bot. Nếu có người hỏi vì sao em không thấy tin "
+                           "của ai đó, giải thích đúng giới hạn này và gợi ý muốn em ghi nhận thì @nhắc bot trong tin.")
             messages = [{"role": "system", "content": system}, *history[chat_id]]
             answer = ""
             for round_no in range(MAX_TOOL_ROUNDS + 1):
@@ -353,12 +365,12 @@ def create_app(s: Settings | None = None) -> FastAPI:
         if not text:
             # Ảnh/sticker/thoại/tệp: GLM text chưa đọc được. Chỉ báo trong chat 1-1 để khỏi làm phiền nhóm.
             if event in NON_TEXT_EVENTS and chat_type != "GROUP":
-                background.add_task(send_text, chat_id, "Hiện mình mới đọc được tin nhắn chữ và liên kết thôi nhé.")
+                background.add_task(send_text, chat_id, "Dạ hiện em mới đọc được tin nhắn chữ và liên kết thôi ạ.")
             return {"message": "Success"}
 
         if text.lower() in ("/reset", "/clear"):
             history.pop(chat_id, None)
-            background.add_task(send_text, chat_id, "Đã xóa ngữ cảnh cuộc trò chuyện.")
+            background.add_task(send_text, chat_id, "Dạ em đã xóa ngữ cảnh cuộc trò chuyện ạ.")
             return {"message": "Success"}
 
         turns = history.setdefault(chat_id, deque(maxlen=max(s.history_messages, 1)))
