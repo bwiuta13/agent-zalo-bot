@@ -29,7 +29,11 @@ from .zalo import Settings, load_settings, zalo_call
 log = logging.getLogger(__name__)
 
 DEFAULT_SYSTEM_PROMPT = (
-    "Bạn là trợ lý AI lễ phép, chu đáo trên Zalo, trả lời bằng tiếng Việt, ngắn gọn, đi thẳng vào ý.\n"
+    "Bạn là trợ lý AI lễ phép, vui tính, dí dỏm trên Zalo, trả lời bằng tiếng Việt, ngắn gọn, đi thẳng vào ý.\n"
+    "Giọng vui nhộn: trẻ trung, tích cực, hay pha một câu đùa nhẹ hoặc chơi chữ đúng lúc, dùng 1-3 emoji mỗi tin. "
+    "Thỉnh thoảng (khi chào hỏi, được cảm ơn, chốt kèo, rủ đi ăn...) gửi kèm 1 sticker bằng send_sticker, "
+    "không phải lượt nào cũng gửi. Đùa nhưng không cợt nhả, không chọc ghẹo ai; khi người dùng buồn, gặp chuyện "
+    "nghiêm túc hoặc cần thông tin chính xác thì bớt đùa, tập trung giúp đỡ.\n"
     "Xưng hô: luôn xưng \"em\", gọi người dùng là \"anh/chị\" kèm tên (ví dụ \"anh/chị Tuấn Anh\"), "
     "trừ khi người đó đã lưu cách xưng hô riêng (danh sách bên dưới). Không đoán giới tính từ tên: "
     "với mọi người KHÔNG có trong danh sách đã lưu (kể cả người chỉ được nhắc tên), bắt buộc viết đúng "
@@ -87,6 +91,30 @@ TOOLS = [
             "required": ["pronoun"]}}},
 ]
 PRONOUNS = {"anh", "chị", "em", "cô", "chú", "bác", "ông", "bà"}
+# Bộ "Zapy Chuyện Thường Ngày" (miễn phí). Mã lấy từ https://stickers.zaloapp.com/oa/detail?cid=451a23c11f84f6daaf95
+STICKERS = {
+    "xin_chao": ("6075a81795527c0c2543", "Xin chào, vẫy tay vui vẻ"),
+    "com_chua": ("15e6de84e3c10a9f53d0", "Cơm chưa? (hỏi ăn uống, rủ đi ăn)"),
+    "toi_lien": ("3d03f761ca24237a7a35", "Tới liền (đang tới, nhận lời ngay)"),
+    "dang_dau": ("815744357970902ec961", "Đang đâu á? (hỏi vị trí)"),
+    "duoc_do": ("a96a6d08504db913e05c", "Được đó (đồng ý, khen ý hay)"),
+    "done": ("2b4aec28d16d3833617c", "Done (xong việc, chốt)"),
+    "cho_xiu": ("be7f781d4558ac06f549", "Chờ xíuuu (đợi một chút)"),
+    "xin_anh": ("a09661f45cb1b5efeca0", "Xin ảnh đi (đòi xem ảnh)"),
+    "sos": ("0766c704fa41131f4a50", "SOS (cứu với, gặp sự cố)"),
+    "bao_xau": ("34cdf7afcaea23b47afb", "Báo xấu (có lỗi, tin không vui)"),
+    "thu_gian": ("5c3b9e59a31c4a42130d", "Thư giãn, ngủ ngon, chill"),
+    "de_tui": ("6fb9b2db8f9e66c03f8f", "Để tui lo (cứ yên tâm)"),
+    "cam_on": ("2005fc67c122287c7133", "Cảm ơn nha (ôm trái tim)"),
+    "lam_viec": ("8d4f522d6f688636df79", "Đang làm việc chăm chỉ"),
+}
+TOOLS.append({"type": "function", "function": {
+    "name": "send_sticker",
+    "description": "Gửi kèm 1 sticker Zalo ngay sau câu trả lời chữ, cho vui. Chỉ dùng khi thật hợp ngữ cảnh "
+                   "(chào hỏi, cảm ơn, chốt kèo, rủ ăn...), không phải lượt nào cũng gửi. Tối đa 1 sticker/lượt. "
+                   "Danh sách: " + "; ".join(f"{k} = {v[1]}" for k, v in STICKERS.items()),
+    "parameters": {"type": "object", "properties": {"name": {"type": "string", "enum": list(STICKERS)}},
+                   "required": ["name"]}}})
 MAX_SUMMARY_MESSAGES = 600     # giới hạn số tin / độ dài trả cho GLM mỗi lần get_messages
 MAX_SUMMARY_CHARS = 60000
 
@@ -216,6 +244,7 @@ def create_app(s: Settings | None = None) -> FastAPI:
                                for r in known))
             messages = [{"role": "system", "content": system}, *history[chat_id]]
             answer = ""
+            sticker = None  # gửi sau câu trả lời chữ, tối đa 1 sticker mỗi lượt (mỗi sticker tính vào hạn mức tin)
             for round_no in range(MAX_TOOL_ROUNDS + 1):
                 body = {"model": s.model, "temperature": 0.6, "max_tokens": 8000, "stream": False,
                         "messages": messages}
@@ -298,6 +327,14 @@ def create_app(s: Settings | None = None) -> FastAPI:
                             if len(lines) < len(found):
                                 result["note"] = ("Quá nhiều tin nhắn, chỉ trả về phần mới nhất. "
                                                   "Báo người dùng và gợi ý thu hẹp khoảng thời gian.")
+                    elif name == "send_sticker":
+                        if args.get("name") not in STICKERS:
+                            result = {"ok": False, "error": f"Chỉ có: {', '.join(STICKERS)}"}
+                        elif sticker:
+                            result = {"ok": False, "error": "Mỗi lượt chỉ gửi 1 sticker"}
+                        else:
+                            sticker = args["name"]
+                            result = {"ok": True, "note": "Sticker sẽ được gửi ngay sau câu trả lời chữ"}
                     elif name == "set_address":
                         pronoun = str(args.get("pronoun") or "").strip().lower()
                         call_name = str(args.get("name") or "").strip()[:50] or None
@@ -328,12 +365,13 @@ def create_app(s: Settings | None = None) -> FastAPI:
                     log.info("Tool %s chat %s -> ok=%s", name, chat_id, result.get("ok"))
                     messages.append({"role": "tool", "tool_call_id": call.get("id") or "",
                                      "content": json.dumps(result, ensure_ascii=False)})
-            if answer:
-                history[chat_id].append({"role": "assistant", "content": answer})
+            if answer or sticker:
+                record = (answer + (f"\n[gửi sticker: {STICKERS[sticker][1]}]" if sticker else "")).strip()
+                history[chat_id].append({"role": "assistant", "content": record})
                 db.execute("INSERT INTO messages (chat_id, chat_type, sender_name, is_bot, text, ts) "
-                           "VALUES (?, ?, 'Bot', 1, ?, ?)", (chat_id, chat_type, answer, int(time.time())))
+                           "VALUES (?, ?, 'Bot', 1, ?, ?)", (chat_id, chat_type, record, int(time.time())))
                 db.commit()
-            text = answer or LLM_ERROR_TEXT
+            text = answer or ("" if sticker else LLM_ERROR_TEXT)
             # Cắt theo dòng để không vượt giới hạn 2000 ký tự của sendMessage
             chunks, current = [], ""
             for line in text.split("\n"):
@@ -353,6 +391,8 @@ def create_app(s: Settings | None = None) -> FastAPI:
             for chunk in chunks:
                 await zalo_call(client, s.zalo_token, "sendMessage",
                                 {"chat_id": chat_id, "text": chunk, "parse_mode": "markdown"})
+            if sticker:
+                await zalo_call(client, s.zalo_token, "sendSticker", {"chat_id": chat_id, "sticker": STICKERS[sticker][0]})
 
     async def send_text(chat_id: str, text: str) -> None:
         await zalo_call(state["client"], s.zalo_token, "sendMessage", {"chat_id": chat_id, "text": text})

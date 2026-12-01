@@ -6,7 +6,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from zalo_agent.app import LLM_ERROR_TEXT, create_app
+from zalo_agent.app import LLM_ERROR_TEXT, STICKERS, create_app
 from zalo_agent.zalo import ZALO_API, Settings
 
 TOKEN = "123:abc"
@@ -33,6 +33,7 @@ def event(text, chat_id="user1", chat_type="PRIVATE", msg_id="m1", name="Ted", e
 def zalo():
     with respx.mock(assert_all_called=False) as mock:
         mock.post(f"{ZALO_API}/bot{TOKEN}/sendChatAction").respond(json={"ok": True})
+        mock.post(f"{ZALO_API}/bot{TOKEN}/sendSticker").respond(json={"ok": True, "result": {"message_id": "s"}})
         mock.post(f"{ZALO_API}/bot{TOKEN}/sendMessage").respond(json={"ok": True, "result": {"message_id": "x"}})
         mock.post(f"{GLM}/chat/completions").respond(
             json={"choices": [{"message": {"role": "assistant", "content": "Chào bạn!"}}]})
@@ -410,3 +411,52 @@ def test_set_address_custom_name_reset_and_invalid(zalo, tmp_path):
     assert '- Lan Nguyễn: gọi là "chị Lan"' in calls[4]["messages"][0]["content"]
     assert "gọi là" not in calls[7]["messages"][0]["content"].split("Người vừa nhắn")[1]
     assert sqlite3.connect(db_path).execute("SELECT COUNT(*) FROM people").fetchone()[0] == 0
+
+
+
+# ---------- Sticker ----------
+def zalo_sends(mock):
+    return [(c.request.url.path.rsplit("/", 1)[1], json.loads(c.request.content)) for c in mock.calls
+            if c.request.url.path.rsplit("/", 1)[1] in ("sendMessage", "sendSticker")]
+
+
+def test_sticker_sent_after_text_and_recorded(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="send_sticker", args={"name": "cam_on"}), glm_reply("Dạ không có chi ạ 🥰")])
+    with TestClient(create_app(settings(db_path=db_path))) as client:
+        post(client, event("cảm ơn em nha", chat_id="g1", chat_type="GROUP"))
+    assert zalo_sends(zalo) == [
+        ("sendMessage", {"chat_id": "g1", "text": "Dạ không có chi ạ 🥰", "parse_mode": "markdown"}),
+        ("sendSticker", {"chat_id": "g1", "sticker": STICKERS["cam_on"][0]})]
+    last = sqlite3.connect(db_path).execute("SELECT text FROM messages WHERE is_bot = 1").fetchone()[0]
+    assert last == "Dạ không có chi ạ 🥰\n[gửi sticker: Cảm ơn nha (ôm trái tim)]"
+
+
+def test_sticker_only_reply_sends_no_error_text(zalo):
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="send_sticker", args={"name": "xin_chao"}), glm_reply("")])
+    with TestClient(create_app(settings())) as client:
+        post(client, event("hi"))
+    assert zalo_sends(zalo) == [("sendSticker", {"chat_id": "user1", "sticker": STICKERS["xin_chao"][0]})]
+
+
+def test_sticker_invalid_name_and_max_one_per_turn(zalo):
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="send_sticker", args={"name": "khong_co"}),
+        glm_reply(tool="send_sticker", args={"name": "done"}),
+        glm_reply(tool="send_sticker", args={"name": "sos"}),
+        glm_reply("Xong!")])
+    with TestClient(create_app(settings())) as client:
+        post(client, event("chốt kèo"))
+    results = [json.loads(c["messages"][-1]["content"])["ok"] for c in glm_calls(zalo)[1:]]
+    assert results == [False, True, False]
+    assert [x for x in zalo_sends(zalo) if x[0] == "sendSticker"] == [
+        ("sendSticker", {"chat_id": "user1", "sticker": STICKERS["done"][0]})]
+
+
+def test_sticker_tool_offered_with_meanings():
+    from zalo_agent.app import TOOLS
+    tool = next(t for t in TOOLS if t["function"]["name"] == "send_sticker")
+    assert tool["function"]["parameters"]["properties"]["name"]["enum"] == list(STICKERS)
+    assert "cam_on = Cảm ơn nha" in tool["function"]["description"]
