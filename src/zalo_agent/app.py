@@ -102,9 +102,9 @@ def create_app(s: Settings | None = None) -> FastAPI:
                     minutes = (row["start_ts"] - now) // 60
                     left = f"{minutes // 60} tiếng" + (f" {minutes % 60} phút" if minutes % 60 else "") \
                         if minutes >= 60 else f"{max(minutes, 1)} phút"
-                    # Zalo Bot API chưa có tham số mention: "@All" chỉ là chữ, có thể không gửi thông báo tag
-                    text = (("@All " if row["chat_type"] == "GROUP" else "")
-                            + f"⏰ Nhắc lịch hẹn: {row['title']}\n"
+                    # Không thêm "@All": Zalo Bot API không có mention, đã thử mentions/entities/mention_all
+                    # (01/12/2026) đều bị bỏ qua, "@All" chỉ hiện là chữ và không báo người tắt thông báo nhóm
+                    text = (f"⏰ Nhắc lịch hẹn: {row['title']}\n"
                             f"🕒 {when(row['start_ts'])} (còn khoảng {left})"
                             + (f"\n📍 {row['place']}" if row["place"] else "")
                             + (f"\n👤 Hẹn do {row['created_by']} đặt" if row["chat_type"] == "GROUP" else ""))
