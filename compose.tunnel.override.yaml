@@ -1,0 +1,19 @@
+# Chạy chung Cloudflare Tunnel với agent-search-job trên VM:
+#   docker compose -f compose.yaml -f compose.tunnel.override.yaml up -d --build
+# Tunnel gọi vào http://zalo-bot:8790 (rule trong ~/anhpt16/.agent-search-job-tunnel/config.yml).
+name: agent-zalo-bot
+services:
+  app:
+    networks:
+      default: {}
+      tunnel:
+        aliases: [zalo-bot]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  tunnel:
+    name: agent-search-job_default
+    external: true

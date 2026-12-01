@@ -72,6 +72,14 @@ docker compose up -d --build     # cổng 127.0.0.1:8790, đặt sau Nginx hoặ
 docker compose exec app python -m zalo_agent setup https://zalo-bot.your-domain.com
 ```
 
+Trên VM `ssh.vude030944.site`, app chạy ở `~/anhpt16/agent-zalo-bot` và dùng chung Cloudflare Tunnel với `agent-search-job`. URL công khai là `https://zalo-bot.bwiuta.io.vn`:
+
+```bash
+docker compose -f compose.yaml -f compose.tunnel.override.yaml up -d --build
+docker compose exec app python -m zalo_agent setup https://zalo-bot.bwiuta.io.vn
+docker compose exec app python -m zalo_agent check
+```
+
 ## Test
 
 ```bash
