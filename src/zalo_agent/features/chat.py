@@ -18,6 +18,34 @@ SCHEMAS += [
         sender_id TEXT PRIMARY KEY, display_name TEXT,
         pronoun TEXT NOT NULL, call_name TEXT, updated_ts INTEGER NOT NULL)""",
 ]
+SCHEMAS.append(
+    # Ghép ID nhóm của zca-js (tài khoản phụ) với chat.id của Zalo Bot: hai hệ ID khác nhau cho cùng một nhóm
+    "CREATE TABLE IF NOT EXISTS group_links (zca_thread_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, "
+    "linked_ts INTEGER NOT NULL)")
+LINK_WINDOW = 120  # giây: cùng một tin @bot đến từ webhook và từ tài khoản phụ lệch nhau tối đa bấy nhiêu
+
+
+def try_link(db, text: str, ts: int) -> str | None:
+    """Ghép nhóm khi cùng một tin (thường là tin @bot) có ở cả nhóm chưa ghép 'zca:<id>' và nhóm của bot.
+
+    Ghép xong thì chuyển các tin đã lưu của 'zca:<id>' sang chat.id của bot và bỏ bản trùng.
+    """
+    pair = db.execute(
+        "SELECT z.chat_id zc, b.chat_id bc FROM messages z JOIN messages b ON b.text = z.text "
+        "AND ABS(b.ts - z.ts) <= ? WHERE z.chat_id LIKE 'zca:%' AND b.chat_type = 'GROUP' "
+        "AND b.chat_id NOT LIKE 'zca:%' AND z.text = ? AND ABS(z.ts - ?) <= ? LIMIT 1",
+        (LINK_WINDOW, text, ts, LINK_WINDOW)).fetchone()
+    if not pair:
+        return None
+    db.execute("INSERT OR REPLACE INTO group_links (zca_thread_id, chat_id, linked_ts) VALUES (?, ?, ?)",
+               (pair["zc"][4:], pair["bc"], ts))
+    db.execute("UPDATE messages SET chat_id = ? WHERE chat_id = ?", (pair["bc"], pair["zc"]))
+    db.execute("DELETE FROM messages WHERE chat_id = ? AND sender_id LIKE 'zca:%' AND EXISTS (SELECT 1 FROM messages b "
+               "WHERE b.chat_id = messages.chat_id AND COALESCE(b.sender_id, '') NOT LIKE 'zca:%' "
+               "AND b.text = messages.text AND ABS(b.ts - messages.ts) <= ?)", (pair["bc"], LINK_WINDOW))
+    return pair["bc"]
+
+
 MAX_SUMMARY_MESSAGES = 600  # giới hạn số tin / độ dài trả cho GLM mỗi lần get_messages
 MAX_SUMMARY_CHARS = 60000
 PRONOUNS = {"anh", "chị", "em", "cô", "chú", "bác", "ông", "bà"}

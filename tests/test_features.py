@@ -348,3 +348,83 @@ def test_tool_crash_returns_error_not_silence(zalo, tmp_path, monkeypatch):
     run(zalo, str(tmp_path / "a.db"), [("tìm", "Lan", "u1", [glm_reply(tool="find_notes", args={}),
                                                              glm_reply("Dạ em lỗi rồi ạ")])])
     assert tool_results(zalo)[0]["ok"] is False and sent(zalo)[-1]["text"] == "Dạ em lỗi rồi ạ"
+
+
+# ---------- Tin nhóm từ tài khoản phụ (service listener, zca-js) ----------
+INGEST_SECRET = "ingest-secret-1234567890"
+
+
+def ingest(client, text, sender="9001", name="Băng Phương", thread="777", ts=None, secret=INGEST_SECRET):
+    return client.post("/internal/ingest", headers={"X-Ingest-Secret": secret}, json={
+        "thread_id": thread, "sender_id": sender, "sender_name": name, "text": text,
+        "ts": ts if ts is not None else int(time.time() * 1000)})
+
+
+def chat_rows(path):
+    return [(r["chat_id"], r["sender_name"], r["text"]) for r in db(path).execute(
+        "SELECT * FROM messages WHERE is_bot = 0 ORDER BY ts, id")]
+
+
+def test_ingest_requires_secret(zalo, tmp_path):
+    with TestClient(create_app(settings(db_path=str(tmp_path / "a.db"), ingest_secret=INGEST_SECRET))) as client:
+        assert ingest(client, "hi", secret="sai").status_code == 403
+        assert client.post("/internal/ingest", json={"thread_id": "1", "text": "x"}).status_code == 403
+    with TestClient(create_app(settings(db_path=str(tmp_path / "b.db")))) as client:  # chưa cấu hình = tắt
+        assert ingest(client, "hi", secret="").status_code == 403
+
+
+def test_group_auto_link_webhook_first_then_full_history(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    zalo.post(f"{ZALO}/getMe").respond(json={"ok": True, "result": {"display_name": "Bot Bwiuta Agent"}})
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply("Dạ em đây"), glm_reply(tool="get_messages", args={"start_time": at(-1)}), glm_reply("Tóm tắt")])
+    now_ms = int(time.time() * 1000) - 30_000  # mọi tin nằm trong quá khứ để get_messages (tới "bây giờ") thấy
+    with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET))) as client:
+        ingest(client, "trước khi ghép nè", ts=now_ms - 60_000)            # nhóm chưa ghép -> zca:777
+        post(client, event("@Bot Bwiuta Agent alo", msg_id="1", name="Tuấn Anh", sender="u1", date=now_ms, **G))
+        ingest(client, "@Bot Bwiuta Agent alo", sender="9000", name="Tuấn Anh", ts=now_ms + 800)  # cùng tin -> ghép
+        ingest(client, "Băng Phương iuuu Tuấn Anhh", ts=now_ms + 5000)    # tin không @bot, giờ vào đúng nhóm
+        assert ingest(client, "Dạ em đây", name="Bot Bwiuta Agent").json()["skipped"] == "bot"
+        post(client, event("@Bot Bwiuta Agent tóm tắt 1 tiếng qua", msg_id="2", name="Tuấn Anh", sender="u1",
+                           date=now_ms + 9000, **G))
+        time.sleep(0.2)
+    assert db(p).execute("SELECT zca_thread_id, chat_id FROM group_links").fetchall()[0][:] == ("777", "g1")
+    assert chat_rows(p) == [
+        ("g1", "Băng Phương", "trước khi ghép nè"),
+        ("g1", "Tuấn Anh", "@Bot Bwiuta Agent alo"),            # chỉ còn 1 bản (của webhook)
+        ("g1", "Băng Phương", "Băng Phương iuuu Tuấn Anhh"),
+        ("g1", "Tuấn Anh", "@Bot Bwiuta Agent tóm tắt 1 tiếng qua")]
+    summary = json.loads(glm_calls(zalo)[-1]["messages"][-1]["content"])
+    assert "Băng Phương: Băng Phương iuuu Tuấn Anhh" in summary["messages"]
+    system = glm_calls(zalo)[-1]["messages"][0]["content"]
+    assert "đã bật ghi tin đầy đủ" in system and "chỉ chuyển cho em những tin nhắn có @nhắc" not in system
+
+
+def test_group_auto_link_listener_first_and_dedupe_after_link(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    zalo.post(f"{ZALO}/getMe").respond(json={"ok": True, "result": {"display_name": "Bot Bwiuta Agent"}})
+    now_ms = int(time.time() * 1000)
+    with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET))) as client:
+        ingest(client, "@Bot Bwiuta Agent chào", name="Tuấn Anh", ts=now_ms)   # tài khoản phụ thấy trước
+        post(client, event("@Bot Bwiuta Agent chào", msg_id="1", name="Tuấn Anh", sender="u1", date=now_ms + 1500, **G))
+        # Sau khi ghép: tin @bot tới tài khoản phụ trước hoặc sau webhook đều chỉ lưu 1 bản
+        ingest(client, "@Bot Bwiuta Agent lần 2", name="Tuấn Anh", ts=now_ms + 20_000)
+        post(client, event("@Bot Bwiuta Agent lần 2", msg_id="2", name="Tuấn Anh", sender="u1", date=now_ms + 20_500, **G))
+        post(client, event("@Bot Bwiuta Agent lần 3", msg_id="3", name="Tuấn Anh", sender="u1", date=now_ms + 30_000, **G))
+        assert ingest(client, "@Bot Bwiuta Agent lần 3", name="Tuấn Anh", ts=now_ms + 30_400).json()["duplicate"]
+        time.sleep(0.2)
+    rows = chat_rows(p)
+    assert [r[2] for r in rows] == ["@Bot Bwiuta Agent chào", "@Bot Bwiuta Agent lần 2", "@Bot Bwiuta Agent lần 3"]
+    assert {r[0] for r in rows} == {"g1"}
+    assert all(sid == "u1" for (sid,) in db(p).execute("SELECT sender_id FROM messages WHERE is_bot = 0"))
+
+
+def test_unlinked_listener_messages_stay_separate(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    zalo.post(f"{ZALO}/getMe").respond(json={"ok": True, "result": {"display_name": "Bot Bwiuta Agent"}})
+    with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET))) as client:
+        ingest(client, "tin nhóm khác bot không ở", thread="555")
+        post(client, event("@Bot xin chào", msg_id="1", **G))
+        time.sleep(0.1)
+    assert ("zca:555", "Băng Phương", "tin nhóm khác bot không ở") in chat_rows(p)
+    assert db(p).execute("SELECT COUNT(*) FROM group_links").fetchone()[0] == 0

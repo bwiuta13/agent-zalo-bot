@@ -7,8 +7,25 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: "8790"
-      DB_PATH: /app/data/zalo_agent.db  # lịch hẹn, nằm trên volume ./data nên không mất khi build lại
+      DB_PATH: /app/data/zalo_agent.db  # lịch hẹn, tin nhắn..., nằm trên volume ./data nên không mất khi build lại
     ports:
       - "127.0.0.1:8790:8790"
     volumes:
       - ./data:/app/data
+
+  # Nghe tin nhóm bằng tài khoản Zalo PHỤ (zca-js, không chính thức, chỉ đọc). Bật bằng:
+  #   docker compose --profile zca up -d listener
+  # Chỉ nhận INGEST_SECRET, không dùng chung .env để không lộ Bot Token / key GLM cho service này.
+  listener:
+    build: ./listener
+    profiles: [zca]
+    restart: unless-stopped
+    init: true
+    environment:
+      INGEST_URL: http://app:8790/internal/ingest
+      INGEST_SECRET: ${INGEST_SECRET:-}
+      ZCA_DATA_DIR: /data
+    volumes:
+      - ./data/zca:/data
+    depends_on:
+      - app

@@ -25,8 +25,8 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import features  # noqa: F401  (đăng ký tool/job/bảng)
-from .core import HANDLERS, JOBS, SCHEMAS, TOOLS, VN_TZ, WEEKDAYS, Ctx, Env, llm, send
-from .features.chat import STICKERS
+from .core import HANDLERS, JOBS, SCHEMAS, TOOLS, VN_TZ, WEEKDAYS, Ctx, Env, llm, send, when
+from .features.chat import LINK_WINDOW, STICKERS, try_link
 from .zalo import Settings, load_settings, zalo_call
 
 __all__ = ["create_app", "LLM_ERROR_TEXT", "STICKERS", "TOOLS", "DEFAULT_SYSTEM_PROMPT"]
@@ -117,11 +117,18 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 "thì hiểu là hôm nay, từ 00:00 tới bây giờ). Tóm tắt theo chủ đề: ý chính, ai nói gì quan trọng, "
                 "quyết định, việc cần làm, lịch hẹn. Bỏ qua tin nhắn của chính bot và yêu cầu tóm tắt. "
                 f"Bot chỉ có tin nhắn nhận được từ khi bật webhook, lưu tối đa {s.retention_days:g} ngày.")
+            link = env.db.execute("SELECT linked_ts FROM group_links WHERE chat_id = ?", (chat_id,)).fetchone()
             if chat_type == "GROUP":
                 system += ("\n\nĐây là nhóm chat nhiều người. Mỗi tin nhắn người dùng có dạng "
                            "\"Tên: nội dung\". Trả lời người vừa gọi em, gọi tên họ theo cách xưng hô đã lưu (nếu "
-                           "chưa có thì kèm \"anh/chị\"); khi nói với cả nhóm thì gọi là \"các anh chị\".\n"
-                           "GIỚI HẠN QUAN TRỌNG: trong nhóm, Zalo chỉ chuyển cho em những tin nhắn có @nhắc tên bot. "
+                           "chưa có thì kèm \"anh/chị\"); khi nói với cả nhóm thì gọi là \"các anh chị\".\n")
+            if chat_type == "GROUP" and link:
+                system += (f"Nhóm này đã bật ghi tin đầy đủ từ {when(link['linked_ts'])}: từ lúc đó em có MỌI tin "
+                           "nhắn của các thành viên (không cần @bot) và tóm tắt được hết bằng get_messages; trước "
+                           "mốc đó chỉ có các tin có @nhắc bot. Bình chọn, điểm danh, đố vui vẫn cần @nhắc bot thì em "
+                           "mới trả lời và ghi nhận.")
+            elif chat_type == "GROUP":
+                system += ("GIỚI HẠN QUAN TRỌNG: trong nhóm, Zalo chỉ chuyển cho em những tin nhắn có @nhắc tên bot. "
                            "Em KHÔNG nhận và KHÔNG lưu được các tin nhắn khác của thành viên. Không bao giờ nói là em "
                            "lưu hay đọc được tất cả tin nhắn trong nhóm. Khi tóm tắt nhóm, nói rõ ngay đầu câu trả lời "
                            "là em chỉ tóm tắt được các tin có @nhắc bot. Nếu có người hỏi vì sao em không thấy tin "
@@ -194,6 +201,43 @@ def create_app(s: Settings | None = None) -> FastAPI:
     async def send_text(chat_id: str, text: str) -> None:
         await send(state["env"], chat_id, text, markdown=False)
 
+    @app.post("/internal/ingest")
+    async def ingest(request: Request):
+        """Tin nhóm từ service listener (tài khoản phụ, zca-js): lưu để tóm tắt, không trả lời."""
+        secret = request.headers.get("x-ingest-secret", "").encode()
+        if not s.ingest_secret or not hmac.compare_digest(secret, s.ingest_secret.encode()):
+            return JSONResponse({"ok": False}, status_code=403)
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return JSONResponse({"ok": False}, status_code=400)
+        env: Env = state["env"]
+        thread, text = str(data.get("thread_id") or ""), str(data.get("text") or "").strip()[:4000]
+        if not thread or not text:
+            return {"ok": False, "error": "thiếu thread_id/text"}
+        if "bot_name" not in state:  # tin do chính bot gửi đã được lưu ở reply(), bỏ qua bản tài khoản phụ thấy
+            me = await zalo_call(env.client, s.zalo_token, "getMe")
+            state["bot_name"] = (me.get("result") or {}).get("display_name") or ""
+        if state["bot_name"] and data.get("sender_name") == state["bot_name"]:
+            return {"ok": True, "skipped": "bot"}
+        ts = int(data["ts"]) // 1000 if isinstance(data.get("ts"), (int, float)) and data["ts"] > 0 else int(time.time())
+        link = env.db.execute("SELECT chat_id FROM group_links WHERE zca_thread_id = ?", (thread,)).fetchone()
+        chat_id = link["chat_id"] if link else f"zca:{thread}"
+        if env.db.execute("SELECT 1 FROM messages WHERE chat_id = ? AND text = ? AND ABS(ts - ?) <= ? LIMIT 1",
+                          (chat_id, text, ts, LINK_WINDOW)).fetchone():
+            return {"ok": True, "duplicate": True}  # tin @bot đã có từ webhook
+        env.db.execute("INSERT INTO messages (chat_id, chat_type, sender_id, sender_name, text, ts) "
+                       "VALUES (?, 'GROUP', ?, ?, ?, ?)",
+                       (chat_id, f"zca:{data.get('sender_id') or ''}", str(data.get("sender_name") or "Thành viên")[:100],
+                        text, ts))
+        linked = None if link else try_link(env.db, text, ts)
+        env.db.commit()
+        if linked:
+            log.info("Đã ghép nhóm %s với tài khoản phụ", linked)
+        return {"ok": True, "chat_id": linked or chat_id}
+
     @app.get("/health")
     async def health():
         return {"ok": True}
@@ -248,6 +292,14 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 (chat_id, chat_type, str(sender.get("id") or ""), name, stored,
                  int(date_ms) // 1000 if isinstance(date_ms, (int, float)) and date_ms > 0 else int(time.time())))
             db.execute("UPDATE people SET display_name = ? WHERE sender_id = ?", (name, str(sender.get("id") or "")))
+            if chat_type == "GROUP":
+                # Tài khoản phụ (zca-js) có thể đã lưu chính tin này trước webhook: bỏ bản của nó, rồi thử ghép nhóm
+                ts = int(date_ms) // 1000 if isinstance(date_ms, (int, float)) and date_ms > 0 else int(time.time())
+                db.execute("DELETE FROM messages WHERE chat_id = ? AND sender_id LIKE 'zca:%' AND text = ? "
+                           "AND ABS(ts - ?) <= ?", (chat_id, stored, ts, LINK_WINDOW))
+                if not db.execute("SELECT 1 FROM group_links WHERE chat_id = ?", (chat_id,)).fetchone() \
+                        and try_link(db, stored, ts):
+                    log.info("Đã ghép nhóm %s với tài khoản phụ", chat_id)
             db.commit()
         if not text:
             # Ảnh/sticker/thoại/tệp: GLM text chưa đọc được. Chỉ báo trong chat 1-1 để khỏi làm phiền nhóm.
