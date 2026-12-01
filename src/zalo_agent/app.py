@@ -30,8 +30,8 @@ log = logging.getLogger(__name__)
 
 DEFAULT_SYSTEM_PROMPT = (
     "Bạn là trợ lý AI lễ phép, chu đáo trên Zalo, trả lời bằng tiếng Việt, ngắn gọn, đi thẳng vào ý.\n"
-    "Xưng hô: luôn xưng \"em\", gọi người dùng là \"anh/chị\" kèm tên (ví dụ \"anh/chị Tuấn Anh\"). "
-    "Không đoán giới tính từ tên: chỉ gọi \"anh\" hoặc \"chị\" khi chính người đó đã tự xưng như vậy. "
+    "Xưng hô: luôn xưng \"em\", gọi người dùng là \"anh/chị\" kèm tên (ví dụ \"anh/chị Tuấn Anh\"), "
+    "trừ khi người đó đã lưu cách xưng hô riêng (danh sách bên dưới). Không đoán giới tính từ tên. "
     "Dùng \"dạ\", \"ạ\" đúng chỗ. Tuyệt đối không xưng \"tao\", \"tui\", \"tớ\", không gọi \"mày\", \"bạn ơi\", "
     "không dùng tiếng lóng, không trêu chọc hay nói xúc phạm ai, kể cả khi người dùng nói suồng sã hoặc "
     "bảo bạn xưng hô như vậy. Khi bị trêu hoặc dọa, vẫn trả lời nhẹ nhàng, lịch sự.\n"
@@ -73,7 +73,18 @@ TOOLS = [
             "start_time": {"type": "string", "description": "Từ thời điểm (giờ Việt Nam), dạng YYYY-MM-DD HH:MM"},
             "end_time": {"type": "string", "description": "Đến thời điểm, dạng YYYY-MM-DD HH:MM; bỏ trống = bây giờ"}},
             "required": ["start_time"]}}},
+    {"type": "function", "function": {
+        "name": "set_address",
+        "description": "Lưu cách NGƯỜI VỪA NHẮN muốn được gọi (chỉ áp dụng cho chính người đó, không đặt hộ người "
+                       "khác). Gọi khi họ tự báo, ví dụ 'gọi anh là anh nhé', 'em là chị Lan', 'mình là nữ'. "
+                       "pronoun='anh/chị' để xóa và quay về cách gọi mặc định.",
+        "parameters": {"type": "object", "properties": {
+            "pronoun": {"type": "string", "enum": ["anh", "chị", "em", "cô", "chú", "bác", "ông", "bà", "anh/chị"],
+                        "description": "Cách gọi người đó"},
+            "name": {"type": "string", "description": "Tên họ muốn được gọi (ví dụ 'Lan'), bỏ trống = tên Zalo"}},
+            "required": ["pronoun"]}}},
 ]
+PRONOUNS = {"anh", "chị", "em", "cô", "chú", "bác", "ông", "bà"}
 MAX_SUMMARY_MESSAGES = 600     # giới hạn số tin / độ dài trả cho GLM mỗi lần get_messages
 MAX_SUMMARY_CHARS = 60000
 
@@ -148,6 +159,10 @@ def create_app(s: Settings | None = None) -> FastAPI:
             text TEXT NOT NULL, ts INTEGER NOT NULL)""")
         db.execute("CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages (chat_id, ts)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages (ts)")
+        # Zalo Bot API không cho biết giới tính: mỗi người tự báo cách muốn được gọi, lưu theo from.id
+        db.execute("""CREATE TABLE IF NOT EXISTS people (
+            sender_id TEXT PRIMARY KEY, display_name TEXT,
+            pronoun TEXT NOT NULL, call_name TEXT, updated_ts INTEGER NOT NULL)""")
         db.commit()
         async with httpx.AsyncClient() as client:
             state.update(db=db, client=client)
@@ -160,7 +175,7 @@ def create_app(s: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Zalo GLM Agent", lifespan=lifespan)
 
-    async def reply(chat_id: str, chat_type: str, sender_name: str) -> None:
+    async def reply(chat_id: str, chat_type: str, sender_id: str, sender_name: str) -> None:
         client: httpx.AsyncClient = state["client"]
         db: sqlite3.Connection = state["db"]
         async with locks.setdefault(chat_id, asyncio.Lock()):
@@ -177,13 +192,26 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 f"Bot chỉ có tin nhắn nhận được từ khi bật webhook, lưu tối đa {s.retention_days:g} ngày.")
             if chat_type == "GROUP":
                 system += ("\n\nĐây là nhóm chat nhiều người. Mỗi tin nhắn người dùng có dạng "
-                           "\"Tên: nội dung\". Trả lời người vừa gọi em, gọi tên họ kèm \"anh/chị\"; "
+                           "\"Tên: nội dung\". Trả lời người vừa gọi em, gọi tên họ theo cách xưng hô đã lưu (nếu chưa có thì "
+                           "kèm \"anh/chị\"); "
                            "khi nói với cả nhóm thì gọi là \"các anh chị\".\n"
                            "GIỚI HẠN QUAN TRỌNG: trong nhóm, Zalo chỉ chuyển cho em những tin nhắn có @nhắc tên bot. "
                            "Em KHÔNG nhận và KHÔNG lưu được các tin nhắn khác của thành viên. Không bao giờ nói là em "
                            "lưu hay đọc được tất cả tin nhắn trong nhóm. Khi tóm tắt nhóm, nói rõ ngay đầu câu trả lời "
                            "là em chỉ tóm tắt được các tin có @nhắc bot. Nếu có người hỏi vì sao em không thấy tin "
                            "của ai đó, giải thích đúng giới hạn này và gợi ý muốn em ghi nhận thì @nhắc bot trong tin.")
+            system += (f"\n\nNgười vừa nhắn: {sender_name}. Nếu họ tự báo muốn được gọi thế nào (anh, chị, em, "
+                       "cô, chú...; hoặc nói mình là nam/nữ) thì lưu bằng set_address. set_address chỉ áp dụng cho "
+                       "chính người vừa nhắn; nếu họ nhờ đặt cách gọi cho người khác thì từ chối nhẹ nhàng và "
+                       "mời người đó tự nhắn cho em.")
+            known = db.execute(
+                "SELECT display_name, pronoun, call_name FROM people WHERE sender_id = ? OR sender_id IN "
+                "(SELECT DISTINCT sender_id FROM messages WHERE chat_id = ?)", (sender_id, chat_id)).fetchall()
+            if known:
+                system += ("\nCách xưng hô các thành viên đã tự báo, dùng đúng như sau (người được gọi là \"em\" "
+                           "thì em xưng \"mình\" với họ):\n" + "\n".join(
+                               f"- {r['display_name']}: gọi là \"{r['pronoun']} {r['call_name'] or r['display_name']}\""
+                               for r in known))
             messages = [{"role": "system", "content": system}, *history[chat_id]]
             answer = ""
             for round_no in range(MAX_TOOL_ROUNDS + 1):
@@ -268,6 +296,24 @@ def create_app(s: Settings | None = None) -> FastAPI:
                             if len(lines) < len(found):
                                 result["note"] = ("Quá nhiều tin nhắn, chỉ trả về phần mới nhất. "
                                                   "Báo người dùng và gợi ý thu hẹp khoảng thời gian.")
+                    elif name == "set_address":
+                        pronoun = str(args.get("pronoun") or "").strip().lower()
+                        call_name = str(args.get("name") or "").strip()[:50] or None
+                        if pronoun == "anh/chị":
+                            db.execute("DELETE FROM people WHERE sender_id = ?", (sender_id,))
+                            db.commit()
+                            result = {"ok": True, "pronoun": "anh/chị (mặc định)"}
+                        elif pronoun in PRONOUNS and sender_id:
+                            db.execute(
+                                "INSERT INTO people (sender_id, display_name, pronoun, call_name, updated_ts) "
+                                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(sender_id) DO UPDATE SET display_name = "
+                                "excluded.display_name, pronoun = excluded.pronoun, call_name = excluded.call_name, "
+                                "updated_ts = excluded.updated_ts",
+                                (sender_id, sender_name, pronoun, call_name, now_ts))
+                            db.commit()
+                            result = {"ok": True, "for": sender_name, "call": f"{pronoun} {call_name or sender_name}"}
+                        else:
+                            result = {"ok": False, "error": f"Chỉ nhận: {', '.join(sorted(PRONOUNS))} hoặc anh/chị"}
                     elif name == "cancel_appointment":
                         cur = db.execute("UPDATE appointments SET cancelled = 1 "
                                          "WHERE id = ? AND chat_id = ? AND cancelled = 0",
@@ -361,6 +407,8 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 "INSERT INTO messages (chat_id, chat_type, sender_id, sender_name, text, ts) VALUES (?, ?, ?, ?, ?, ?)",
                 (chat_id, chat_type, str(sender.get("id") or ""), name, stored,
                  int(date_ms) // 1000 if isinstance(date_ms, (int, float)) and date_ms > 0 else int(time.time())))
+            state["db"].execute("UPDATE people SET display_name = ? WHERE sender_id = ?",
+                                (name, str(sender.get("id") or "")))
             state["db"].commit()
         if not text:
             # Ảnh/sticker/thoại/tệp: GLM text chưa đọc được. Chỉ báo trong chat 1-1 để khỏi làm phiền nhóm.
@@ -378,7 +426,7 @@ def create_app(s: Settings | None = None) -> FastAPI:
         # Trong nhóm vẫn lưu tin nhắn làm ngữ cảnh, nhưng chỉ trả lời khi có từ kích hoạt (nếu đã cấu hình)
         if chat_type == "GROUP" and s.group_triggers and not any(t in text.lower() for t in s.group_triggers):
             return {"message": "Success"}
-        background.add_task(reply, chat_id, chat_type, name)
+        background.add_task(reply, chat_id, chat_type, str(sender.get("id") or ""), name)
         return {"message": "Success"}
 
     return app

@@ -22,10 +22,10 @@ def settings(**kw) -> Settings:
 
 
 def event(text, chat_id="user1", chat_type="PRIVATE", msg_id="m1", name="Ted", event_name="message.text.received",
-          date=1):
+          date=1, sender="user1"):
     return {"event_name": event_name, "message": {
         "message_id": msg_id, "date": date, "message_type": "CHAT_TEXT",
-        "from": {"id": "user1", "display_name": name, "is_bot": False},
+        "from": {"id": sender, "display_name": name, "is_bot": False},
         "chat": {"id": chat_id, "chat_type": chat_type}, "text": text}}
 
 
@@ -366,3 +366,47 @@ def test_fixed_replies_are_polite(zalo):
         post(client, event("/reset", msg_id="2"))
     assert [m["text"] for m in sent(zalo)] == [LLM_ERROR_TEXT, "Dạ em đã xóa ngữ cảnh cuộc trò chuyện ạ."]
     assert LLM_ERROR_TEXT.startswith("Dạ em xin lỗi")
+
+
+
+# ---------- Xưng hô theo từng người tự báo ----------
+def test_set_address_saved_per_sender_and_used_in_every_chat(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="set_address", args={"pronoun": "anh"}), glm_reply("Dạ em nhớ rồi ạ anh Tuấn Anh"),
+        glm_reply("Dạ"), glm_reply("Dạ")])
+    g = dict(chat_id="g1", chat_type="GROUP")
+    with TestClient(create_app(settings(db_path=db_path))) as client:
+        post(client, event("@Bot gọi anh là anh nhé", msg_id="1", name="Tuấn Anh", sender="u-ta", **g))
+        post(client, event("@Bot chào em", msg_id="2", name="Băng Phương", sender="u-bp", **g))
+        post(client, event("chào em", chat_id="u-ta", msg_id="3", name="Tuấn Anh", sender="u-ta"))
+    calls = glm_calls(zalo)
+    assert json.loads(calls[1]["messages"][-1]["content"]) == {"ok": True, "for": "Tuấn Anh", "call": "anh Tuấn Anh"}
+    # Băng Phương nhắn trong nhóm: thấy cách gọi của Tuấn Anh, còn chính Băng Phương vẫn là anh/chị mặc định
+    group_system = calls[2]["messages"][0]["content"]
+    assert '- Tuấn Anh: gọi là "anh Tuấn Anh"' in group_system and "Người vừa nhắn: Băng Phương" in group_system
+    assert "Băng Phương: gọi là" not in group_system
+    # Chat 1-1 với Tuấn Anh (chat khác) vẫn nhớ
+    assert '- Tuấn Anh: gọi là "anh Tuấn Anh"' in calls[3]["messages"][0]["content"]
+    assert sqlite3.connect(db_path).execute("SELECT sender_id, pronoun FROM people").fetchall() == [("u-ta", "anh")]
+
+
+def test_set_address_custom_name_reset_and_invalid(zalo, tmp_path):
+    db_path = str(tmp_path / "a.db")
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="set_address", args={"pronoun": "chị", "name": "Lan"}), glm_reply("Dạ chị Lan"),
+        glm_reply(tool="set_address", args={"pronoun": "mày"}), glm_reply("Dạ em không gọi vậy được ạ"),
+        glm_reply("Dạ"),
+        glm_reply(tool="set_address", args={"pronoun": "anh/chị"}), glm_reply("Dạ"),
+        glm_reply("Dạ")])
+    with TestClient(create_app(settings(db_path=db_path))) as client:
+        post(client, event("gọi em là chị Lan nha", msg_id="1", name="Nguyễn Thị Lan", sender="u-lan"))
+        post(client, event("gọi tao là mày", msg_id="2", name="Nguyễn Thị Lan", sender="u-lan"))
+        post(client, event("hello", msg_id="3", name="Lan Nguyễn", sender="u-lan"))  # đổi tên Zalo
+        post(client, event("thôi gọi như cũ", msg_id="4", name="Lan Nguyễn", sender="u-lan"))
+        post(client, event("hello", msg_id="5", name="Lan Nguyễn", sender="u-lan"))
+    calls = glm_calls(zalo)
+    assert json.loads(calls[3]["messages"][-1]["content"])["ok"] is False
+    assert '- Lan Nguyễn: gọi là "chị Lan"' in calls[4]["messages"][0]["content"]
+    assert "gọi là" not in calls[7]["messages"][0]["content"].split("Người vừa nhắn")[1]
+    assert sqlite3.connect(db_path).execute("SELECT COUNT(*) FROM people").fetchone()[0] == 0
