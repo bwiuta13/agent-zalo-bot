@@ -17,14 +17,14 @@ Người dùng Zalo ◄── sendMessage(chat.id) ◄────────�
 - **Xưng hô**: Zalo không cho biết giới tính, nên mặc định bot xưng "em" và gọi "anh/chị + tên". Ai muốn được gọi khác thì tự báo, ví dụ "gọi anh là anh nhé" hoặc "em là chị Lan". GLM gọi tool `set_address` để lưu cách gọi theo `id` Zalo của người đó, dùng cho mọi nhóm và chat 1-1. Mỗi người chỉ đặt được cho chính mình. Nói "gọi như cũ" thì bot quay về "anh/chị".
 - **Giọng vui nhộn + sticker**: bot trả lời trẻ trung, có đùa nhẹ và emoji, nhưng vẫn lễ phép. Khi hợp ngữ cảnh (chào hỏi, cảm ơn, chốt kèo, rủ ăn...), GLM gọi tool `send_sticker` để gửi kèm 1 sticker ngay sau tin chữ. Sticker lấy từ bộ miễn phí "Zapy Chuyện Thường Ngày" (14 sticker, mã lấy tại `https://stickers.zaloapp.com/oa/detail?cid=<id bộ>`, khai báo trong `STICKERS` ở `app.py`). Mỗi sticker cũng tính vào hạn mức tin nhắn.
 - Lệnh `/reset` xóa ngữ cảnh cuộc trò chuyện. Tin nhắn đã lưu để tóm tắt và lịch hẹn không bị xóa.
-- **Lịch hẹn**: ví dụ "tối thứ 7 này 7h đi ăn lẩu ở Haidilao nhé". GLM gọi tool `create_appointment` và lưu lịch vào SQLite. **Trước giờ hẹn 3 tiếng**, bot tự nhắn nhắc vào đúng cuộc trò chuyện đó (1-1 hoặc nhóm). Lời nhắc là tin nhắn nhóm thường, không tag @All được: Zalo Bot API không có tham số mention, đã thử `mentions`/`entities`/`mention_all` và đều bị bỏ qua. Người tắt thông báo nhóm sẽ không nhận chuông. Đặt lịch khi chỉ còn dưới 3 tiếng thì bot nhắc ngay. Có thể hỏi "lịch hẹn của mình?" (`list_appointments`) hoặc "hủy lịch 2" (`cancel_appointment`). Mỗi cuộc trò chuyện chỉ thấy và hủy được lịch của chính nó. Lịch nằm trên volume `data/`, nên restart container vẫn nhắc đúng giờ.
+- **Lịch hẹn**: ví dụ "tối thứ 7 này 7h đi ăn lẩu ở Haidilao nhé". GLM gọi tool `create_appointment` và lưu lịch vào SQLite. **Trước giờ hẹn 3 tiếng**, bot tự nhắn nhắc vào đúng cuộc trò chuyện đó (1-1 hoặc nhóm). Lời nhắc là tin nhắn nhóm thường, không tag `@All` được: Zalo Bot API không có tham số mention, đã thử `mentions`/`entities`/`mention_all` và đều bị bỏ qua. Người tắt thông báo nhóm sẽ không nhận chuông. Đặt lịch khi chỉ còn dưới 3 tiếng thì bot nhắc ngay. Có thể hỏi "lịch hẹn của mình?" (`list_appointments`) hoặc "hủy lịch 2" (`cancel_appointment`). Mỗi cuộc trò chuyện chỉ thấy và hủy được lịch của chính nó. Lịch nằm trên volume `data/`, nên restart container vẫn nhắc đúng giờ.
 - **Tóm tắt tin nhắn**: mọi tin nhắn bot nhận được (chữ, link, và dạng mô tả `[gửi ảnh]`, `[gửi tệp] ...`) đều được lưu kèm tên người gửi và thời gian. Ví dụ "tóm tắt nhóm từ sáng tới giờ" hoặc "tóm tắt 3 tiếng qua": GLM tự quy đổi ra mốc giờ, gọi `get_messages(start_time, end_time)` rồi tóm tắt theo ý chính, quyết định và việc cần làm. Mỗi lần lấy tối đa 600 tin hoặc 60.000 ký tự, ưu tiên tin mới nhất. Tin nhắn tự xóa sau **7 ngày** (`MESSAGE_RETENTION_DAYS`).
-  - Bot chỉ tóm tắt được tin nhắn mà webhook đã nhận. **Trong nhóm, Zalo chỉ gửi cho bot các tin có @nhắc bot** (đã kiểm chứng 01/12/2026), nên tóm tắt nhóm chỉ gồm các tin đó. Chat 1-1 thì có đủ tin.
+  - Bot chỉ tóm tắt được tin nhắn mà webhook đã nhận. **Trong nhóm, Zalo chỉ gửi cho bot các tin có nhắc tên bot** (đã kiểm chứng 01/12/2026), nên tóm tắt nhóm chỉ gồm các tin đó. Chat 1-1 thì có đủ tin.
 - Ảnh, sticker, thoại, tệp: chat 1-1 nhận một câu báo "chỉ đọc được chữ", còn trong nhóm thì bỏ qua.
 
 ## Tính năng cho nhóm
 
-Trong nhóm phải **@tên bot** thì bot mới nhận được tin. Bot không tag được ai, vì Zalo Bot API không hỗ trợ mention.
+Trong nhóm phải **nhắc tên bot** (`@Tên bot`) thì bot mới nhận được tin. Bot không tag được ai, vì Zalo Bot API không hỗ trợ mention.
 
 | Tính năng | Ví dụ |
 |---|---|
@@ -46,13 +46,13 @@ Cấu trúc code: `core.py` chứa phần dùng chung (đăng ký tool/job, gử
 
 ## Nghe đủ tin nhóm bằng tài khoản Zalo phụ (tùy chọn)
 
-Zalo Bot API chỉ gửi cho bot các tin có @bot. Service `listener/` (Bun + [zca-js](https://github.com/RFS-ADRENO/zca-js) 2.4.0) đăng nhập bằng **một tài khoản Zalo phụ** đã được thêm vào nhóm. Nó nhận mọi tin trong nhóm rồi đẩy sang `POST /internal/ingest` (có header `X-Ingest-Secret`). Nhờ vậy tính năng tóm tắt có đủ tin.
+Zalo Bot API chỉ gửi cho bot các tin có `@bot`. Service `listener/` (Bun + [zca-js](https://github.com/RFS-ADRENO/zca-js) 2.4.0) đăng nhập bằng **một tài khoản Zalo phụ** đã được thêm vào nhóm. Nó nhận mọi tin trong nhóm rồi đẩy sang `POST /internal/ingest` (có header `X-Ingest-Secret`). Nhờ vậy tính năng tóm tắt có đủ tin.
 
 > ⚠️ zca-js là API **không chính thức**, làm trái chính sách Zalo, và tài khoản phụ **có thể bị khóa**. Không dùng tài khoản chính. Hãy báo cho thành viên nhóm biết tin nhắn được lưu (7 ngày) để bot tóm tắt.
 
 - **Chỉ đọc:** listener không gửi tin, và bỏ qua tin nhắn riêng của tài khoản phụ. Bot vẫn trả lời bằng Zalo Bot API chính thức.
 - **Chỉ lưu nhóm có bot:** tài khoản phụ có thể ở nhiều nhóm khác. Với nhóm chưa ghép, agent chỉ giữ tạm những tin có nhắc tên bot (để ghép nhóm) và tự xóa sau 10 phút. Tin của các nhóm không có bot không bao giờ được lưu. Tin do chính tài khoản phụ gửi trong nhóm đã ghép vẫn được lưu.
-- **Tự ghép nhóm:** zca-js và Zalo Bot dùng hai hệ ID khác nhau. Khi có một tin @bot xuất hiện ở cả hai phía (cùng nội dung, lệch nhau dưới 120 giây), agent tự ghép hai ID, chuyển các tin đã lưu sang nhóm của bot và bỏ bản trùng. Vì vậy, sau khi thêm tài khoản phụ vào nhóm, chỉ cần một người @bot một lần.
+- **Tự ghép nhóm:** zca-js và Zalo Bot dùng hai hệ ID khác nhau. Khi có một tin `@bot` xuất hiện ở cả hai phía (cùng nội dung, lệch nhau dưới 120 giây), agent tự ghép hai ID, chuyển các tin đã lưu sang nhóm của bot và bỏ bản trùng. Vì vậy, sau khi thêm tài khoản phụ vào nhóm, chỉ cần một người `@bot` một lần.
 - **Lưu đăng nhập:** phiên đăng nhập nằm ở `data/zca/credentials.json` (quyền 600). Ai đọc được file này là vào được tài khoản phụ.
 
 ```bash
@@ -108,7 +108,7 @@ Tài liệu Zalo xác nhận bot làm việc được với nhóm (**Beta**). G�
    - Nếu `false`: mở **Zalo Bot Creator** (OA Zalo Bot Manager → menu) → chọn bot → **Thiết lập**, tìm tùy chọn cho phép bot vào nhóm.
 2. Trong app Zalo, mở nhóm → **Thêm thành viên** → tìm tên bot (`Bot ...`) và thêm vào.
 3. Nhắn trong nhóm. Log server sẽ hiện `Nhận message.text.received ... (GROUP)`, nghĩa là webhook đã nhận được sự kiện từ nhóm.
-4. Nếu chỉ nhận được tin nhắn có @nhắc bot, hoặc muốn bot chỉ trả lời khi được gọi, đặt `GROUP_TRIGGERS`. Tin nhắn không có từ kích hoạt vẫn được lưu làm ngữ cảnh.
+4. Nếu chỉ nhận được tin nhắn có nhắc tên bot, hoặc muốn bot chỉ trả lời khi được gọi, đặt `GROUP_TRIGGERS`. Tin nhắn không có từ kích hoạt vẫn được lưu làm ngữ cảnh.
 
 Một số mã lỗi khi gửi tin: `422` là bot không được phép gửi tới `chat_id` đó (ví dụ bot đã bị xóa khỏi nhóm), `429` là đã hết hạn mức tin nhắn của tháng. Các lỗi này được ghi vào log.
 
