@@ -22,6 +22,28 @@ Người dùng Zalo ◄── sendMessage(chat.id) ◄────────�
   - Bot chỉ tóm tắt được tin nhắn mà webhook đã nhận. **Trong nhóm, Zalo chỉ gửi cho bot các tin có @nhắc bot** (đã kiểm chứng 01/12/2026), nên tóm tắt nhóm chỉ gồm các tin đó. Chat 1-1 thì có đủ tin.
 - Ảnh, sticker, thoại, tệp: chat 1-1 nhận một câu báo "chỉ đọc được chữ", còn trong nhóm thì bỏ qua.
 
+## Tính năng cho nhóm
+
+Trong nhóm phải **@tên bot** thì bot mới nhận được tin. Bot không tag được ai, vì Zalo Bot API không hỗ trợ mention.
+
+| Tính năng | Ví dụ |
+|---|---|
+| Bình chọn | `@Bot tạo bình chọn tối nay ăn gì: phở, lẩu, nướng, hạn 18h` → `@Bot chọn 2` / `@Bot chọn lẩu` (mỗi người 1 phiếu, đổi được). Hết hạn bot tự công bố kết quả. |
+| Điểm danh lịch hẹn | `@Bot em đi` / `@Bot em không đi` / `@Bot để em xem`. Lời nhắc trước 3 tiếng có ghi danh sách ai đi. |
+| Nhắc việc | `@Bot 9h sáng mai nhắc Minh nộp báo cáo`, `@Bot 8h thứ 2 hàng tuần nhắc họp`, `@Bot ngày 5 hàng tháng nhắc đóng quỹ` (một lần, hằng ngày, thứ 2 đến thứ 6, hằng tuần, hằng tháng) |
+| Sinh nhật | `@Bot sinh nhật em 12/3`, `@Bot sinh nhật Minh 5/7`. Nhắc cả nhóm lúc 20:00 tối hôm trước, chúc mừng kèm sticker lúc 08:00 đúng ngày. |
+| Quay số | `@Bot chọn 1 người trả tiền nước: Lan, Minh, Phương`, `@Bot chia 8 người thành 2 đội`, tung xu, xúc xắc. Dùng số ngẫu nhiên thật (`secrets`), GLM không tự nghĩ ra kết quả. |
+| Đố vui | `@Bot đố đi` → `@Bot đáp án là Hà Nội` (so khớp không phân biệt dấu, người trả lời đúng đầu tiên được 1 điểm), `@Bot bảng xếp hạng tuần` |
+| Sổ tay nhóm | `@Bot ghi nhớ: pass wifi nhà Lan là abc123` → `@Bot pass wifi nhà Lan?` |
+| Thời tiết | `@Bot thời tiết Hà Nội hôm nay?` (Open-Meteo, miễn phí, không cần key) |
+| Bản tin sáng | `@Bot bật bản tin sáng 7h ở Hà Nội`: mỗi sáng GLM viết lời chào hợp với thứ trong tuần, thời tiết kèm lời khuyên (ô, áo mưa, kem chống nắng...), việc trong ngày, sinh nhật và một câu chúc |
+| Tổng kết tuần | `@Bot bật tổng kết tuần tối chủ nhật 20h`: lịch hẹn, bình chọn, nhắc việc tuần tới, người dẫn đầu đố vui |
+| Đố vui hằng ngày | `@Bot bật đố vui mỗi ngày lúc 12h`: ra câu mới và công bố đáp án câu chưa ai giải |
+
+Bản tin sáng, tổng kết tuần và đố vui hằng ngày **mặc định tắt**, bật riêng cho từng nhóm, vì mỗi tin tự động đều tính vào hạn mức 3.000 tin/tháng của gói miễn phí. Xem cài đặt hiện tại: `@Bot cài đặt tin tự động của nhóm?`
+
+Cấu trúc code: `core.py` chứa phần dùng chung (đăng ký tool/job, gửi tin, gọi GLM). Mỗi tính năng nằm trong `features/*.py` và tự đăng ký tool cho GLM, job chạy nền và bảng SQLite. `app.py` gồm webhook, vòng gọi tool và scheduler.
+
 ## 1. Tạo bot và lấy token
 
 1. Trong app Zalo, tìm OA **Zalo Bot Manager** và chọn **Tạo bot**. Tên bot phải bắt đầu bằng `Bot`, ví dụ `Bot MyShop`.

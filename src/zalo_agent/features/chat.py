@@ -1,0 +1,117 @@
+"""Tóm tắt tin nhắn đã lưu, xưng hô theo từng người tự báo, gửi sticker; dọn tin nhắn quá hạn."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from ..core import SCHEMAS, Ctx, Env, VN_TZ, job, parse_ts, tool, when
+
+SCHEMAS += [
+    """CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL, chat_type TEXT NOT NULL,
+        sender_id TEXT, sender_name TEXT, is_bot INTEGER NOT NULL DEFAULT 0,
+        text TEXT NOT NULL, ts INTEGER NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages (chat_id, ts)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages (ts)",
+    # Zalo Bot API không cho biết giới tính: mỗi người tự báo cách muốn được gọi, lưu theo from.id
+    """CREATE TABLE IF NOT EXISTS people (
+        sender_id TEXT PRIMARY KEY, display_name TEXT,
+        pronoun TEXT NOT NULL, call_name TEXT, updated_ts INTEGER NOT NULL)""",
+]
+MAX_SUMMARY_MESSAGES = 600  # giới hạn số tin / độ dài trả cho GLM mỗi lần get_messages
+MAX_SUMMARY_CHARS = 60000
+PRONOUNS = {"anh", "chị", "em", "cô", "chú", "bác", "ông", "bà"}
+# Bộ "Zapy Chuyện Thường Ngày" (miễn phí). Mã lấy từ https://stickers.zaloapp.com/oa/detail?cid=451a23c11f84f6daaf95
+STICKERS = {
+    "xin_chao": ("6075a81795527c0c2543", "Xin chào, vẫy tay vui vẻ"),
+    "com_chua": ("15e6de84e3c10a9f53d0", "Cơm chưa? (hỏi ăn uống, rủ đi ăn)"),
+    "toi_lien": ("3d03f761ca24237a7a35", "Tới liền (đang tới, nhận lời ngay)"),
+    "dang_dau": ("815744357970902ec961", "Đang đâu á? (hỏi vị trí)"),
+    "duoc_do": ("a96a6d08504db913e05c", "Được đó (đồng ý, khen ý hay)"),
+    "done": ("2b4aec28d16d3833617c", "Done (xong việc, chốt)"),
+    "cho_xiu": ("be7f781d4558ac06f549", "Chờ xíuuu (đợi một chút)"),
+    "xin_anh": ("a09661f45cb1b5efeca0", "Xin ảnh đi (đòi xem ảnh)"),
+    "sos": ("0766c704fa41131f4a50", "SOS (cứu với, gặp sự cố)"),
+    "bao_xau": ("34cdf7afcaea23b47afb", "Báo xấu (có lỗi, tin không vui)"),
+    "thu_gian": ("5c3b9e59a31c4a42130d", "Thư giãn, ngủ ngon, chill"),
+    "de_tui": ("6fb9b2db8f9e66c03f8f", "Để tui lo (cứ yên tâm)"),
+    "cam_on": ("2005fc67c122287c7133", "Cảm ơn nha (ôm trái tim)"),
+    "lam_viec": ("8d4f522d6f688636df79", "Đang làm việc chăm chỉ"),
+}
+
+
+@tool("get_messages",
+      "Lấy các tin nhắn đã lưu của cuộc trò chuyện này trong một khoảng thời gian, dùng để tóm tắt. "
+      "Tự quy đổi 'hôm nay', '3 tiếng qua', 'từ sáng'... sang mốc cụ thể.",
+      {"start_time": {"type": "string", "description": "Từ thời điểm (giờ Việt Nam), dạng YYYY-MM-DD HH:MM"},
+       "end_time": {"type": "string", "description": "Đến thời điểm, dạng YYYY-MM-DD HH:MM; bỏ trống = bây giờ"}},
+      ("start_time",))
+async def get_messages(ctx: Ctx, args: dict) -> dict:
+    start_ts = parse_ts(args.get("start_time"))
+    end_ts = parse_ts(args.get("end_time")) if args.get("end_time") else ctx.now_ts
+    if start_ts is None or end_ts is None:
+        return {"ok": False, "error": "Cần start_time/end_time dạng YYYY-MM-DD HH:MM"}
+    found = ctx.env.db.execute(
+        "SELECT sender_name, is_bot, text, ts FROM messages "
+        "WHERE chat_id = ? AND ts >= ? AND ts <= ? ORDER BY ts DESC, id DESC LIMIT ?",
+        (ctx.chat_id, start_ts, end_ts, MAX_SUMMARY_MESSAGES + 1)).fetchall()
+    lines, size = [], 0
+    for r in found[:MAX_SUMMARY_MESSAGES]:  # lấy từ mới về cũ, quá giới hạn thì bỏ tin cũ
+        line = (f"[{datetime.fromtimestamp(r['ts'], VN_TZ):%d/%m %H:%M}] "
+                f"{'Bot' if r['is_bot'] else r['sender_name']}: {r['text']}")
+        if size + len(line) > MAX_SUMMARY_CHARS:
+            break
+        lines.append(line)
+        size += len(line) + 1
+    result = {"ok": True, "from": when(start_ts), "to": when(end_ts),
+              "count": len(lines), "messages": "\n".join(reversed(lines))}
+    if len(lines) < len(found):
+        result["note"] = "Quá nhiều tin nhắn, chỉ trả về phần mới nhất. Báo người dùng và gợi ý thu hẹp khoảng thời gian."
+    return result
+
+
+@tool("set_address",
+      "Lưu cách NGƯỜI VỪA NHẮN muốn được gọi (chỉ áp dụng cho chính người đó, không đặt hộ người khác). "
+      "Gọi khi họ tự báo, ví dụ 'gọi anh là anh nhé', 'em là chị Lan', 'mình là nữ'. "
+      "pronoun='anh/chị' để xóa và quay về cách gọi mặc định.",
+      {"pronoun": {"type": "string", "enum": ["anh", "chị", "em", "cô", "chú", "bác", "ông", "bà", "anh/chị"],
+                   "description": "Cách gọi người đó"},
+       "name": {"type": "string", "description": "Tên họ muốn được gọi (ví dụ 'Lan'), bỏ trống = tên Zalo"}},
+      ("pronoun",))
+async def set_address(ctx: Ctx, args: dict) -> dict:
+    db = ctx.env.db
+    pronoun = str(args.get("pronoun") or "").strip().lower()
+    call_name = str(args.get("name") or "").strip()[:50] or None
+    if pronoun == "anh/chị":
+        db.execute("DELETE FROM people WHERE sender_id = ?", (ctx.sender_id,))
+        db.commit()
+        return {"ok": True, "pronoun": "anh/chị (mặc định)"}
+    if pronoun not in PRONOUNS or not ctx.sender_id:
+        return {"ok": False, "error": f"Chỉ nhận: {', '.join(sorted(PRONOUNS))} hoặc anh/chị"}
+    db.execute(
+        "INSERT INTO people (sender_id, display_name, pronoun, call_name, updated_ts) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(sender_id) DO UPDATE SET display_name = excluded.display_name, pronoun = excluded.pronoun, "
+        "call_name = excluded.call_name, updated_ts = excluded.updated_ts",
+        (ctx.sender_id, ctx.sender_name, pronoun, call_name, ctx.now_ts))
+    db.commit()
+    return {"ok": True, "for": ctx.sender_name, "call": f"{pronoun} {call_name or ctx.sender_name}"}
+
+
+@tool("send_sticker",
+      "Gửi kèm 1 sticker Zalo ngay sau câu trả lời chữ, cho vui. Chỉ dùng khi thật hợp ngữ cảnh (chào hỏi, cảm "
+      "ơn, chốt kèo, rủ ăn...), không phải lượt nào cũng gửi. Tối đa 1 sticker/lượt. Danh sách: "
+      + "; ".join(f"{k} = {v[1]}" for k, v in STICKERS.items()),
+      {"name": {"type": "string", "enum": list(STICKERS)}}, ("name",))
+async def send_sticker(ctx: Ctx, args: dict) -> dict:
+    if args.get("name") not in STICKERS:
+        return {"ok": False, "error": f"Chỉ có: {', '.join(STICKERS)}"}
+    if ctx.sticker:
+        return {"ok": False, "error": "Mỗi lượt chỉ gửi 1 sticker"}
+    ctx.sticker = args["name"]
+    return {"ok": True, "note": "Sticker sẽ được gửi ngay sau câu trả lời chữ"}
+
+
+@job
+async def purge_old_messages(env: Env, now: datetime) -> None:
+    env.db.execute("DELETE FROM messages WHERE ts < ?", (int(now.timestamp() - env.s.retention_days * 86400),))
+    env.db.commit()
