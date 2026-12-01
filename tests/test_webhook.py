@@ -184,7 +184,7 @@ def rows(db_path):
 
 
 def reminders(mock):
-    return [m for m in sent(mock) if m["text"].startswith("⏰")]
+    return [m for m in sent(mock) if "⏰ Nhắc lịch hẹn" in m["text"]]
 
 
 def wait_for(predicate, seconds=2.0):
@@ -228,6 +228,7 @@ def test_reminder_sent_to_group_when_within_3h_and_only_once(zalo, tmp_path):
         time.sleep(0.2)
     [msg] = reminders(zalo)
     assert msg["chat_id"] == "g1"
+    assert msg["text"].startswith("@All ⏰ Nhắc lịch hẹn: Đi bida")
     assert "Đi bida" in msg["text"] and "Hẹn do Lan đặt" in msg["text"] and "còn khoảng 1 tiếng" in msg["text"]
     assert rows(db_path)[0]["reminded"] == 1
 
@@ -241,7 +242,7 @@ def test_reminder_survives_restart(zalo, tmp_path):
     assert not reminders(zalo)  # app tắt trước lượt kiểm tra kế tiếp
     with TestClient(create_app(settings(db_path=db_path))):
         assert wait_for(lambda: reminders(zalo))
-    assert "Xem phim" in reminders(zalo)[0]["text"]
+    assert reminders(zalo)[0]["text"].startswith("⏰ Nhắc lịch hẹn: Xem phim")  # chat 1-1 không có @All
 
 
 def test_cancel_only_within_same_chat_and_cancelled_not_reminded(zalo, tmp_path):
