@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timedelta
 
 from ..core import SCHEMAS, VN_TZ, Ctx, Env, job, parse_ts, send, tool, when
+from .chat import zca_action
 
 log = logging.getLogger(__name__)
 
@@ -16,6 +17,7 @@ SCHEMAS += [
         anchor_day INTEGER, active INTEGER NOT NULL DEFAULT 1, created_ts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (active, next_ts)",
 ]
+NATIVE_REPEAT = {"none": 0, "daily": 1, "weekly": 2, "monthly": 3}  # ReminderRepeatMode của zca-js (không có thứ 2-6)
 REPEATS = {"none": "một lần", "daily": "hằng ngày", "weekdays": "thứ 2 đến thứ 6",
            "weekly": "hằng tuần", "monthly": "hằng tháng"}
 
@@ -36,6 +38,10 @@ async def create_reminder(ctx: Ctx, args: dict) -> dict:
         return {"ok": False, "error": "Cần text, time dạng YYYY-MM-DD HH:MM, repeat thuộc " + ", ".join(REPEATS)}
     if first <= ctx.now_ts:
         return {"ok": False, "error": f"Thời điểm {when(first)} đã qua"}
+    if repeat in NATIVE_REPEAT and await zca_action(ctx.env, ctx.chat_id, {
+            "action": "reminder", "title": text, "start_ms": first * 1000, "repeat": NATIVE_REPEAT[repeat]}):
+        return {"ok": True, "native": True, "text": text, "first": when(first), "repeat": REPEATS[repeat],
+                "note": "Đã tạo nhắc hẹn gốc của Zalo: Zalo tự báo tới mọi thành viên đúng giờ."}
     cur = ctx.env.db.execute(
         "INSERT INTO reminders (chat_id, chat_type, created_by, text, next_ts, repeat, anchor_day, created_ts) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -68,7 +74,9 @@ async def send_due_reminders(env: Env, now: datetime) -> None:
     for r in env.db.execute("SELECT * FROM reminders WHERE active = 1 AND next_ts <= ?", (now_ts,)).fetchall():
         text = f"🔔 Nhắc việc: {r['text']}" + (f"\n👤 {r['created_by']} đặt" if r["chat_type"] == "GROUP" else "") \
             + (f" · lặp {REPEATS[r['repeat']]}" if r["repeat"] != "none" else "")
-        if not await send(env, r["chat_id"], text, markdown=False) and now_ts - r["next_ts"] < 3600:
+        sent = await zca_action(env, r["chat_id"], {"action": "message", "text": text, "urgency": 1, "mention_all": True}) \
+            or await send(env, r["chat_id"], text, markdown=False)
+        if not sent and now_ts - r["next_ts"] < 3600:
             continue  # lỗi gửi: thử lại lượt sau, quá 1 tiếng thì bỏ lần này
         if r["repeat"] == "none":
             env.db.execute("UPDATE reminders SET active = 0 WHERE id = ?", (r["id"],))

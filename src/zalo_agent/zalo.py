@@ -30,6 +30,7 @@ class Settings:
     reminder_interval: float
     retention_days: float
     ingest_secret: str = ""  # secret của service listener (zca-js) gửi tin nhóm sang /internal/ingest
+    listener_action_url: str = ""  # cổng hành động của listener (tài khoản phụ); trống = không dùng
 
 
 def load_settings() -> Settings:
@@ -52,6 +53,7 @@ def load_settings() -> Settings:
         reminder_interval=float(env("REMINDER_CHECK_SECONDS", "30")),
         retention_days=float(env("MESSAGE_RETENTION_DAYS", "7")),
         ingest_secret=env("INGEST_SECRET", "").strip(),
+        listener_action_url=env("LISTENER_ACTION_URL", "").strip(),
     )
 
 

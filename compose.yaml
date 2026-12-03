@@ -8,6 +8,8 @@ services:
       HOST: 0.0.0.0
       PORT: "8790"
       DB_PATH: /app/data/zalo_agent.db  # lịch hẹn, tin nhắn..., nằm trên volume ./data nên không mất khi build lại
+      # Tài khoản phụ tạo bình chọn/nhắc hẹn/ghi chú gốc, gửi @All. Listener tắt thì agent tự dùng cách cũ.
+      LISTENER_ACTION_URL: http://listener:8791/action
     ports:
       - "127.0.0.1:8790:8790"
     volumes:
@@ -25,6 +27,7 @@ services:
       INGEST_URL: http://app:8790/internal/ingest
       INGEST_SECRET: ${INGEST_SECRET:-}
       ZCA_DATA_DIR: /data
+      ACTION_PORT: "8791"  # chỉ trong mạng Docker, không mở ra máy chủ
     volumes:
       - ./data/zca:/data
     depends_on:

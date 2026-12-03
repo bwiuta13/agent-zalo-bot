@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 
 from ..core import SCHEMAS, Ctx, Env, job, parse_ts, send, tool, when
+from .chat import zca_action
 
 log = logging.getLogger(__name__)
 
@@ -120,15 +121,16 @@ async def appointment_reminders(env: Env, now: datetime) -> None:
         minutes = (row["start_ts"] - now_ts) // 60
         left = f"{minutes // 60} tiếng" + (f" {minutes % 60} phút" if minutes % 60 else "") \
             if minutes >= 60 else f"{max(minutes, 1)} phút"
-        # Không thêm "@All": Zalo Bot API không có mention, đã thử mentions/entities/mention_all
-        # (01/12/2026) đều bị bỏ qua, "@All" chỉ hiện là chữ và không báo người tắt thông báo nhóm
+        # Zalo Bot API không tag được (đã thử 01/12/2026). Nhóm có tài khoản phụ thì gửi bằng nó kèm @All + đánh dấu
+        # quan trọng để báo cả người tắt thông báo nhóm; không được thì gửi bằng bot như cũ.
         rsvp = rsvp_summary(env.db, row["id"])
         text = (f"⏰ Nhắc lịch hẹn: {row['title']}\n"
                 f"🕒 {when(row['start_ts'])} (còn khoảng {left})"
                 + (f"\n📍 {row['place']}" if row["place"] else "")
                 + (f"\n👤 Hẹn do {row['created_by']} đặt" if row["chat_type"] == "GROUP" else "")
                 + (f"\n{rsvp}" if rsvp else ""))
-        ok = await send(env, row["chat_id"], text, markdown=False)
+        ok = await zca_action(env, row["chat_id"], {"action": "message", "text": text, "urgency": 1, "mention_all": True}) \
+            or await send(env, row["chat_id"], text, markdown=False)
         # Gửi lỗi thì lượt sau thử lại, quá 1 tiếng vẫn lỗi (vd 422: bot bị xóa khỏi nhóm) thì bỏ; zalo_call đã log mã lỗi
         if ok or now_ts - row["remind_ts"] > 3600:
             env.db.execute("UPDATE appointments SET reminded = 1 WHERE id = ?", (row["id"],))

@@ -1,9 +1,14 @@
 """Tóm tắt tin nhắn đã lưu, xưng hô theo từng người tự báo, gửi sticker; dọn tin nhắn quá hạn."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 
+import httpx
+
 from ..core import SCHEMAS, Ctx, Env, VN_TZ, job, parse_ts, tool, when
+
+log = logging.getLogger(__name__)
 
 SCHEMAS += [
     """CREATE TABLE IF NOT EXISTS messages (
@@ -45,6 +50,48 @@ def try_link(db, text: str, ts: int) -> str | None:
                "WHERE b.chat_id = messages.chat_id AND COALESCE(b.sender_id, '') NOT LIKE 'zca:%' "
                "AND b.text = messages.text AND ABS(b.ts - messages.ts) <= ?)", (pair["bc"], LINK_WINDOW))
     return pair["bc"]
+
+
+async def zca_action(env: Env, chat_id: str, payload: dict) -> dict | None:
+    """Nhờ tài khoản phụ (listener) làm một việc gốc của Zalo trong nhóm đã ghép: bình chọn, nhắc hẹn, ghi chú,
+    tin quan trọng/khẩn cấp kèm @All. Trả None khi không làm được (nhóm chưa ghép, listener tắt hoặc lỗi)
+    để nơi gọi dùng cách cũ."""
+    if not env.s.listener_action_url or not env.s.ingest_secret:
+        return None
+    row = env.db.execute("SELECT zca_thread_id FROM group_links WHERE chat_id = ?", (chat_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        resp = await env.client.post(env.s.listener_action_url, timeout=20, headers={"x-ingest-secret": env.s.ingest_secret},
+                                     json={**payload, "thread_id": row["zca_thread_id"]})
+        data = resp.json()
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("Listener %s lỗi kết nối: %s", payload.get("action"), type(e).__name__)
+        return None
+    if not isinstance(data, dict) or not data.get("ok"):
+        log.warning("Listener %s thất bại: %s", payload.get("action"), (data or {}).get("error") if isinstance(data, dict) else data)
+        return None
+    return data
+
+
+@tool("send_announcement",
+      "Gửi một thông báo vào nhóm bằng tài khoản phụ, có thể đánh dấu QUAN TRỌNG/KHẨN CẤP và tag @All (báo cả người "
+      "tắt thông báo nhóm). Chỉ dùng khi người dùng nhờ thông báo cho cả nhóm, không dùng để trả lời thường.",
+      {"text": {"type": "string"},
+       "level": {"type": "string", "enum": ["normal", "important", "urgent"], "description": "Mặc định important"},
+       "mention_all": {"type": "boolean", "description": "Tag @All, mặc định true"}},
+      ("text",))
+async def send_announcement(ctx: Ctx, args: dict) -> dict:
+    text = str(args.get("text") or "").strip()[:1800]
+    if not text:
+        return {"ok": False, "error": "Cần text"}
+    level = {"normal": 0, "important": 1, "urgent": 2}.get(args.get("level") or "important", 1)
+    done = await zca_action(ctx.env, ctx.chat_id, {"action": "message", "text": text, "urgency": level,
+                                                   "mention_all": args.get("mention_all") is not False})
+    if not done:
+        return {"ok": False, "error": "Nhóm chưa có tài khoản phụ hoạt động nên không gắn @All/khẩn cấp được. "
+                                      "Em có thể nhắn thông báo thường trong câu trả lời."}
+    return {"ok": True, "note": "Đã gửi thông báo bằng tài khoản phụ, không cần nhắc lại nội dung."}
 
 
 MAX_SUMMARY_MESSAGES = 600  # giới hạn số tin / độ dài trả cho GLM mỗi lần get_messages

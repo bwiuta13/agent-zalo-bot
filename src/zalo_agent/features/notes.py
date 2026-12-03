@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..core import SCHEMAS, Ctx, fold, tool, when
+from .chat import zca_action
 
 SCHEMAS.append("""CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL,
@@ -46,3 +47,18 @@ async def delete_note(ctx: Ctx, args: dict) -> dict:
     cur = ctx.env.db.execute("DELETE FROM notes WHERE id = ? AND chat_id = ?", (args.get("id"), ctx.chat_id))
     ctx.env.db.commit()
     return {"ok": cur.rowcount == 1}
+
+
+@tool("create_group_note",
+      "Tạo GHI CHÚ GỐC của Zalo trong nhóm (hiện ở mục ghi chú của nhóm, có thể ghim lên đầu) bằng tài khoản phụ. "
+      "Dùng khi người dùng nói 'tạo ghi chú', 'ghim lên nhóm'. Muốn bot nhớ để tra lại sau thì dùng save_note.",
+      {"text": {"type": "string"}, "pin": {"type": "boolean", "description": "Ghim lên đầu nhóm, mặc định true"}},
+      ("text",))
+async def create_group_note(ctx: Ctx, args: dict) -> dict:
+    text = str(args.get("text") or "").strip()[:1000]
+    if not text:
+        return {"ok": False, "error": "Cần text"}
+    if not await zca_action(ctx.env, ctx.chat_id, {"action": "note", "title": text, "pin": args.get("pin") is not False}):
+        return {"ok": False, "error": "Nhóm chưa có tài khoản phụ hoạt động nên không tạo được ghi chú gốc. "
+                                      "Có thể dùng save_note để bot ghi nhớ thay."}
+    return {"ok": True, "pinned": args.get("pin") is not False}

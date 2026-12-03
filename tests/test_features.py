@@ -473,3 +473,93 @@ def test_weather_card_sent_before_glm_comment(zalo, tmp_path):
     assert "**24°C → {green}31°C{/green}**" in card["text"]
     assert comment["text"] == "Nhớ mang ô nha các anh chị ☂️"
     assert "KHÔNG lặp lại" in tool_results(zalo)[0]["reply_rule"]
+
+
+# ---------- Chức năng gốc của Zalo qua tài khoản phụ (listener /action) ----------
+ACTION_URL = "http://listener:8791/action"
+
+
+def linked(path):
+    """Ghép sẵn nhóm g1 với thread 777 của tài khoản phụ."""
+    conn = db(path)
+    conn.execute("CREATE TABLE IF NOT EXISTS group_links (zca_thread_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, "
+                 "linked_ts INTEGER NOT NULL)")
+    conn.execute("INSERT INTO group_links VALUES ('777', 'g1', 0)")
+    conn.commit()
+
+
+def actions(route):
+    return [(json.loads(c.request.content), c.request.headers.get("x-ingest-secret")) for c in route.calls]
+
+
+def test_native_poll_reminder_note_announcement(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    action = zalo.post(ACTION_URL).respond(json={"ok": True, "poll_id": 42})
+    close = at(5)
+    run(zalo, p, [
+        ("poll", "Lan", "u1", [glm_reply(tool="create_poll", args={"question": "Ăn gì?", "options": ["Phở", "Lẩu"],
+                                                                     "close_time": close, "allow_multi": True}),
+                               glm_reply("ok")]),
+        ("nhắc", "Lan", "u1", [glm_reply(tool="create_reminder", args={"text": "Họp", "time": at(2), "repeat": "weekly"}),
+                               glm_reply("ok")]),
+        ("thứ 2-6", "Lan", "u1", [glm_reply(tool="create_reminder", args={"text": "Chấm công", "time": at(2),
+                                                                           "repeat": "weekdays"}), glm_reply("ok")]),
+        ("ghi chú", "Lan", "u1", [glm_reply(tool="create_group_note", args={"text": "Quỹ: VCB 0123"}), glm_reply("ok")]),
+        ("thông báo", "Lan", "u1", [glm_reply(tool="send_announcement", args={"text": "Mai nghỉ", "level": "urgent"}),
+                                    glm_reply("ok")]),
+    ], ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL, reminder_interval=3600)
+    poll, weekly, weekdays, note, announce = tool_results(zalo)
+    assert poll["native"] and weekly["native"] and "native" not in weekdays and note["pinned"] and announce["ok"]
+    calls = actions(action)
+    assert all(secret == INGEST_SECRET and body["thread_id"] == "777" for body, secret in calls)
+    bodies = [body for body, _ in calls]
+    assert bodies[0] == {"action": "poll", "question": "Ăn gì?", "options": ["Phở", "Lẩu"], "allow_multi": True,
+                         "anonymous": False, "expired_ms": parse_ts_ms(close), "thread_id": "777"}
+    assert bodies[1]["action"] == "reminder" and bodies[1]["repeat"] == 2 and bodies[1]["title"] == "Họp"
+    assert [b["action"] for b in bodies] == ["poll", "reminder", "note", "message"]   # thứ 2-6: không có bản gốc
+    assert bodies[3] == {"action": "message", "text": "Mai nghỉ", "urgency": 2, "mention_all": True, "thread_id": "777"}
+    conn = db(p)
+    assert conn.execute("SELECT COUNT(*) FROM polls").fetchone()[0] == 0          # bình chọn gốc, không lưu bản bot
+    assert [r[0] for r in conn.execute("SELECT text FROM reminders")] == ["Chấm công"]
+
+
+def parse_ts_ms(text):
+    return int(datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=VN).timestamp()) * 1000
+
+
+def test_native_falls_back_when_listener_fails_or_group_not_linked(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    zalo.post(ACTION_URL).respond(status_code=502, json={"ok": False, "error": "x"})
+    run(zalo, p, [
+        ("poll", "Lan", "u1", [glm_reply(tool="create_poll", args={"question": "Ăn gì?", "options": ["Phở", "Lẩu"]}),
+                               glm_reply("ok")]),
+        ("note", "Lan", "u1", [glm_reply(tool="create_group_note", args={"text": "x"}), glm_reply("ok")]),
+    ], ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL)
+    poll, note = tool_results(zalo)
+    assert poll["ok"] and "native" not in poll and poll["how_to_vote"]       # bình chọn của bot như cũ
+    assert note["ok"] is False and "save_note" in note["error"]
+
+
+def test_appointment_reminder_uses_mention_all_then_falls_back(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    action = zalo.post(ACTION_URL).respond(json={"ok": True})
+    run(zalo, p, [("hẹn", "Lan", "u1", [glm_reply(tool="create_appointment", args={"title": "Ăn lẩu", "start_time": at(2)}),
+                                        glm_reply("ok")])],
+        ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL, reminder_interval=3600)
+    with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL))):
+        assert wait_for(lambda: any(b.get("text", "").startswith("⏰ Nhắc lịch hẹn: Ăn lẩu") for b, _ in actions(action)))
+    body = next(b for b, _ in actions(action) if b.get("text", "").startswith("⏰"))
+    assert body["mention_all"] is True and body["urgency"] == 1
+    assert not any("Nhắc lịch hẹn" in m["text"] for m in sent(zalo))   # không gửi trùng bằng bot
+    # Listener lỗi -> bot gửi như cũ
+    p2 = str(tmp_path / "b.db")
+    linked(p2)
+    action.respond(status_code=502, json={"ok": False})
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply(tool="create_appointment", args={"title": "Đi bida", "start_time": at(2)}), glm_reply("ok")])
+    with TestClient(create_app(settings(db_path=p2, ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL))) as c:
+        post(c, event("hẹn", msg_id="x", **G))
+        assert wait_for(lambda: any("Nhắc lịch hẹn: Đi bida" in m["text"] for m in sent(zalo)))

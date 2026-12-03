@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 
 from ..core import SCHEMAS, Ctx, Env, fold, job, parse_ts, send, tool, when
+from .chat import zca_action
 
 SCHEMAS += [
     """CREATE TABLE IF NOT EXISTS polls (
@@ -46,7 +47,9 @@ def find_poll(ctx: Ctx, poll_id, open_only: bool) -> sqlite3.Row | None:
       "'chọn lẩu' để bỏ phiếu. Hết hạn bot tự công bố kết quả. Mặc định đóng sau 24 tiếng.",
       {"question": {"type": "string"},
        "options": {"type": "array", "items": {"type": "string"}, "description": "2 đến 10 lựa chọn"},
-       "close_time": {"type": "string", "description": "Hạn chót YYYY-MM-DD HH:MM, bỏ trống = sau 24 tiếng"}},
+       "close_time": {"type": "string", "description": "Hạn chót YYYY-MM-DD HH:MM, bỏ trống = sau 24 tiếng"},
+       "allow_multi": {"type": "boolean", "description": "Cho chọn nhiều đáp án"},
+       "anonymous": {"type": "boolean", "description": "Ẩn danh người bình chọn"}},
       ("question", "options"))
 async def create_poll(ctx: Ctx, args: dict) -> dict:
     options = [str(o).strip()[:100] for o in args.get("options") or [] if str(o).strip()]
@@ -56,6 +59,13 @@ async def create_poll(ctx: Ctx, args: dict) -> dict:
     close_ts = parse_ts(args.get("close_time")) if args.get("close_time") else ctx.now_ts + DEFAULT_POLL_HOURS * 3600
     if close_ts is None or close_ts <= ctx.now_ts:
         return {"ok": False, "error": "close_time phải là thời điểm trong tương lai, dạng YYYY-MM-DD HH:MM"}
+    # Nhóm có tài khoản phụ: tạo bình chọn gốc của Zalo (mọi người bấm chọn trong app), không lưu bản của bot
+    native = await zca_action(ctx.env, ctx.chat_id, {
+        "action": "poll", "question": question, "options": options, "expired_ms": close_ts * 1000,
+        "allow_multi": bool(args.get("allow_multi")), "anonymous": bool(args.get("anonymous"))})
+    if native:
+        return {"ok": True, "native": True, "question": question, "options": options, "closes": when(close_ts),
+                "note": "Đã tạo bình chọn gốc của Zalo trong nhóm: mọi người bấm chọn trực tiếp, không cần @bot."}
     cur = ctx.env.db.execute(
         "INSERT INTO polls (chat_id, question, options, created_by, close_ts, created_ts) VALUES (?, ?, ?, ?, ?, ?)",
         (ctx.chat_id, question, json.dumps(options, ensure_ascii=False), ctx.sender_name, close_ts, ctx.now_ts))

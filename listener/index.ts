@@ -1,8 +1,10 @@
 /**
  * Nghe tin nhắn NHÓM bằng tài khoản Zalo phụ (zca-js, API không chính thức) và chuyển sang agent.
  *
- * Chỉ đọc: không gửi tin, không xử lý tin nhắn riêng của tài khoản phụ. Tin nhóm do chính tài khoản phụ gửi
- * vẫn được chuyển (đó cũng là nội dung nhóm). Agent chỉ lưu tin của nhóm đã ghép với bot.
+ * Nghe: chuyển tin NHÓM sang agent (bỏ tin nhắn riêng của tài khoản phụ). Agent chỉ lưu tin của nhóm đã ghép với bot.
+ * Làm (theo yêu cầu của agent, cổng ACTION_PORT chỉ mở trong mạng Docker, cùng INGEST_SECRET): tạo bình chọn,
+ * nhắc hẹn, ghi chú gốc của Zalo và gửi tin quan trọng/khẩn cấp kèm @All, những thứ Zalo Bot API chính thức không có.
+ * Gửi đi làm tăng rủi ro tài khoản phụ bị khóa hơn so với chỉ đọc.
  * Zalo Bot API chính thức chỉ nhận tin có @bot trong nhóm, service này bù phần còn lại để agent tóm tắt đủ.
  * Cảnh báo: zca-js làm trái chính sách Zalo, tài khoản phụ có thể bị khóa. Không dùng tài khoản chính.
  *
@@ -10,7 +12,7 @@
  * Sau đó phiên đăng nhập lưu ở credentials.json (quyền 600) để restart không phải quét lại.
  * Đăng nhập lại từ đầu: xóa credentials.json rồi restart container.
  */
-import { LoginQRCallbackEventType, ThreadType, Zalo } from "zca-js";
+import { LoginQRCallbackEventType, ThreadType, Urgency, Zalo } from "zca-js";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const DATA_DIR = process.env.ZCA_DATA_DIR ?? "/data";
@@ -95,3 +97,64 @@ api.listener.on("closed", (code: number, reason: string) => {
     process.exit(1);
 });
 api.listener.start({ retryOnClose: true });
+
+// ---- Hành động theo yêu cầu của agent (chỉ trong mạng Docker nội bộ) ----
+const ACTION_PORT = Number(process.env.ACTION_PORT ?? 8791);
+const MENTION_ALL = "@All";
+Bun.serve({
+    port: ACTION_PORT,
+    async fetch(req) {
+        if (req.method !== "POST" || new URL(req.url).pathname !== "/action")
+            return Response.json({ ok: false }, { status: 404 });
+        if (req.headers.get("x-ingest-secret") !== INGEST_SECRET) return Response.json({ ok: false }, { status: 403 });
+        const b = (await req.json().catch(() => ({}))) as Record<string, any>;
+        const group = String(b.thread_id ?? "");
+        if (!group) return Response.json({ ok: false, error: "thiếu thread_id" }, { status: 400 });
+        try {
+            if (b.action === "poll") {
+                const r = await api.createPoll(
+                    {
+                        question: String(b.question),
+                        options: (b.options as string[]).map(String),
+                        expiredTime: Number(b.expired_ms ?? 0),
+                        allowMultiChoices: Boolean(b.allow_multi),
+                        allowAddNewOption: Boolean(b.allow_add_option),
+                        isAnonymous: Boolean(b.anonymous),
+                    },
+                    group,
+                );
+                return Response.json({ ok: true, poll_id: r.poll_id });
+            }
+            if (b.action === "reminder") {
+                await api.createReminder(
+                    { title: String(b.title), emoji: b.emoji ?? "⏰", startTime: Number(b.start_ms), repeat: Number(b.repeat ?? 0) },
+                    group,
+                    ThreadType.Group,
+                );
+                return Response.json({ ok: true });
+            }
+            if (b.action === "note") {
+                await api.createNote({ title: String(b.title), pinAct: Boolean(b.pin) }, group);
+                return Response.json({ ok: true });
+            }
+            if (b.action === "message") {
+                const text = b.mention_all ? `${MENTION_ALL} ${b.text}` : String(b.text);
+                await api.sendMessage(
+                    {
+                        msg: text,
+                        urgency: [Urgency.Default, Urgency.Important, Urgency.Urgent][Number(b.urgency ?? 0)] ?? Urgency.Default,
+                        mentions: b.mention_all ? [{ uid: "-1", pos: 0, len: MENTION_ALL.length }] : undefined,
+                    },
+                    group,
+                    ThreadType.Group,
+                );
+                return Response.json({ ok: true });
+            }
+            return Response.json({ ok: false, error: "action không hợp lệ" }, { status: 400 });
+        } catch (e) {
+            console.error(`Action ${b.action} lỗi:`, (e as Error).message);
+            return Response.json({ ok: false, error: (e as Error).message }, { status: 502 });
+        }
+    },
+});
+console.log(`Cổng hành động nội bộ :${ACTION_PORT}/action`);

@@ -253,7 +253,8 @@ def test_cancel_only_within_same_chat_and_cancelled_not_reminded(zalo, tmp_path)
         glm_reply(tool="cancel_appointment", args={"id": 1}), glm_reply("Không hủy được"),
         glm_reply(tool="list_appointments", args={}), glm_reply("Có 1 lịch"),
         glm_reply(tool="cancel_appointment", args={"id": 1}), glm_reply("Đã hủy")])
-    with TestClient(create_app(settings(db_path=db_path, reminder_hours=12))) as client:
+    # reminder_interval lớn: scheduler chỉ chạy 1 lượt lúc khởi động, không chen vào giữa lúc tạo và hủy
+    with TestClient(create_app(settings(db_path=db_path, reminder_hours=12, reminder_interval=3600))) as client:
         post(client, event("hẹn ăn lẩu", msg_id="1"))
         post(client, event("hủy lịch 1", chat_id="other", msg_id="2"))
         post(client, event("lịch của mình?", msg_id="3"))
@@ -264,6 +265,8 @@ def test_cancel_only_within_same_chat_and_cancelled_not_reminded(zalo, tmp_path)
     assert [a["title"] for a in results[2]["appointments"]] == ["Ăn lẩu"]
     assert results[3] == {"ok": True, "id": 1}
     assert rows(db_path)[0]["cancelled"] == 1
+    with TestClient(create_app(settings(db_path=db_path, reminder_hours=12))):  # lịch đang trong khung nhắc
+        time.sleep(0.3)
     assert not reminders(zalo)
 
 
