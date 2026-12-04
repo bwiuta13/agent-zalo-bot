@@ -569,7 +569,8 @@ def test_appointment_reminder_uses_mention_all_then_falls_back(zalo, tmp_path):
 MEMBERS = {"ok": True, "name": "Nhóm test", "creator_id": "z-owner", "admin_ids": ["z-admin"], "me": "z-alt",
            "total": 5, "members": [{"id": "z-owner", "name": "Phạm Tuấn Anh"}, {"id": "z-admin", "name": "Đức Minh"},
                                    {"id": "z-bp", "name": "Băng Phương"}, {"id": "z-pa", "name": "Phương Anh"},
-                                   {"id": "z-mh", "name": "Minh Hoàng"}, {"id": "z-alt", "name": "Tài khoản phụ"}]}
+                                   {"id": "z-mh", "name": "Minh Hoàng"}, {"id": "z-alt", "name": "Tài khoản phụ"},
+                                   {"id": "z-bot", "name": "Bot Bwiuta Agent"}]}
 
 
 def listener(zalo, kicked=()):
@@ -632,7 +633,10 @@ def test_kick_requires_admin_and_confirmation_in_later_message(zalo, tmp_path):
     person(p, "bot-ta", "z-owner")
     person(p, "bot-bp", "z-bp")
     route = listener(zalo)
+    zalo.post(f"{ZALO}/getMe").respond(json={"ok": True, "result": {"display_name": "Bot Bwiuta Agent"}})
     run(zalo, p, [
+        ("kick bot", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="kick_member", args={"member": "Bot Bwiuta Agent"}),
+                                                glm_reply("Không được")]),
         # thành viên thường không kick được
         ("kick Minh Hoàng", "Băng Phương", "bot-bp", [glm_reply(tool="kick_member", args={"member": "Minh Hoàng"}),
                                                       glm_reply("Không được")]),
@@ -647,7 +651,8 @@ def test_kick_requires_admin_and_confirmation_in_later_message(zalo, tmp_path):
         ("kick Phương", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="kick_member", args={"member": "Phương"}),
                                                    glm_reply("Ai?")]),
     ], ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL)
-    denied, proposed, same_turn, done, admin, ambiguous = tool_results(zalo)
+    bot, denied, proposed, same_turn, done, admin, ambiguous = tool_results(zalo)
+    assert bot["ok"] is False and "chính bot" in bot["error"]
     assert denied["ok"] is False and "trưởng nhóm hoặc phó nhóm" in denied["error"]
     assert proposed["needs_confirmation"] and proposed["member"] == "Minh Hoàng"
     assert same_turn["ok"] is False                       # không tự xác nhận trong cùng lượt

@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 
 from ..core import SCHEMAS, Ctx, fold, tool, when
+from ..zalo import zalo_call
 from .chat import zca_action
 
 SCHEMAS.append("""CREATE TABLE IF NOT EXISTS member_actions (
@@ -77,8 +78,9 @@ async def kick_member(ctx: Ctx, args: dict) -> dict:
     if len(matches) != 1:
         return {"ok": False, "error": "Không xác định được đúng 1 người", "candidates": [m["name"] for m in matches][:10]}
     target = matches[0]
-    if target["id"] in (info["creator_id"], info["me"], *info["admin_ids"]):
-        return {"ok": False, "error": "Không kick trưởng nhóm, phó nhóm hoặc tài khoản phụ của bot."}
+    me_bot = ((await zalo_call(ctx.env.client, ctx.env.s.zalo_token, "getMe")).get("result") or {}).get("display_name")
+    if target["id"] in (info["creator_id"], info["me"], *info["admin_ids"]) or target["name"] == me_bot:
+        return {"ok": False, "error": "Không kick trưởng nhóm, phó nhóm, chính bot hoặc tài khoản phụ của bot."}
     PENDING[key] = {"member": target, "turn": ctx.turn, "ts": now}
     return {"ok": True, "needs_confirmation": True, "member": target["name"],
             "ask": f"Hỏi lại người ra lệnh: có chắc mời {target['name']} ra khỏi nhóm không? (hiệu lực 5 phút)"}
