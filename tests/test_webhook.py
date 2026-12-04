@@ -433,7 +433,20 @@ def test_sticker_sent_after_text_and_recorded(zalo, tmp_path):
         ("sendMessage", {"chat_id": "g1", "text": "Dạ không có chi ạ 🥰", "parse_mode": "markdown"}),
         ("sendSticker", {"chat_id": "g1", "sticker": STICKERS["cam_on"][0]})]
     last = sqlite3.connect(db_path).execute("SELECT text FROM messages WHERE is_bot = 1").fetchone()[0]
-    assert last == "Dạ không có chi ạ 🥰\n[gửi sticker: Cảm ơn nha (ôm trái tim)]"
+    assert last == "Dạ không có chi ạ 🥰\n(kèm 1 sticker)"
+
+
+def test_sticker_typed_as_text_becomes_real_sticker_and_not_in_history(zalo):
+    zalo.post(f"{GLM}/chat/completions").mock(side_effect=[
+        glm_reply("Dạ em chào anh! 👋\n[gửi sticker: Xin chào, vẫy tay vui vẻ]"), glm_reply("Dạ")])
+    with TestClient(create_app(settings())) as client:
+        post(client, event("chào em", msg_id="1"))
+        post(client, event("hi", msg_id="2"))
+    assert zalo_sends(zalo)[:2] == [
+        ("sendMessage", {"chat_id": "user1", "text": "Dạ em chào anh! 👋", "parse_mode": "markdown"}),
+        ("sendSticker", {"chat_id": "user1", "sticker": STICKERS["xin_chao"][0]})]
+    history = glm_calls(zalo)[1]["messages"]
+    assert not any("sticker" in str(m.get("content", "")).lower() for m in history[1:])
 
 
 def test_sticker_only_reply_sends_no_error_text(zalo):

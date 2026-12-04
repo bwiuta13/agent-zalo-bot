@@ -13,6 +13,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections import deque
@@ -25,7 +26,7 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from . import features  # noqa: F401  (đăng ký tool/job/bảng)
-from .core import HANDLERS, JOBS, SCHEMAS, TOOLS, VN_TZ, WEEKDAYS, Ctx, Env, llm, send, when
+from .core import HANDLERS, JOBS, SCHEMAS, TOOLS, VN_TZ, WEEKDAYS, Ctx, Env, fold, llm, send, when
 from .features.chat import LINK_WINDOW, STICKERS, link_person, try_link
 from .features.members import group_role
 from .zalo import Settings, load_settings, zalo_call
@@ -54,6 +55,8 @@ SEEN_LIMIT = 2000
 MAX_TOOL_ROUNDS = 4     # vòng cuối không gửi tools để GLM buộc trả lời bằng chữ
 NON_TEXT_EVENTS = {"message.image.received", "message.sticker.received",
                    "message.voice.received", "message.file.received"}
+# GLM đôi khi gõ "[gửi sticker: ...]" thành chữ thay vì gọi send_sticker: bắt lại để gửi sticker thật
+STICKER_TEXT = re.compile(r"\[\s*(?:gửi\s+)?sticker\s*:?\s*([^\]\n]*)\]", re.IGNORECASE)
 LLM_ERROR_TEXT = "Dạ em xin lỗi, em đang mất kết nối tới AI, anh/chị thử lại sau ít phút giúp em ạ."
 
 
@@ -207,12 +210,22 @@ def create_app(s: Settings | None = None) -> FastAPI:
                     log.info("Tool %s chat %s -> ok=%s", name, chat_id, result.get("ok"))
                     messages.append({"role": "tool", "tool_call_id": call.get("id") or "",
                                      "content": json.dumps(result, ensure_ascii=False)})
+            for found in STICKER_TEXT.finditer(answer):
+                want = fold(found.group(1))
+                ctx.sticker = ctx.sticker or next(
+                    (key for key, (_, desc) in STICKERS.items()
+                     if want and (want == fold(desc) or fold(desc) in want or want in fold(desc)
+                                  or fold(key.replace("_", " ")) in want)), None)
+            answer = STICKER_TEXT.sub("", answer).strip()
             if answer or ctx.sticker or ctx.cards:
-                record = ("\n".join(ctx.cards) + "\n" + answer
-                          + (f"\n[gửi sticker: {STICKERS[ctx.sticker][1]}]" if ctx.sticker else "")).strip()
-                history[chat_id].append({"role": "assistant", "content": record})
+                # Lịch sử cho GLM KHÔNG ghi ký hiệu sticker, nếu không GLM sẽ bắt chước gõ thành chữ
+                record = ("\n".join(ctx.cards) + "\n" + answer).strip()
+                if record:
+                    history[chat_id].append({"role": "assistant", "content": record})
                 env.db.execute("INSERT INTO messages (chat_id, chat_type, sender_name, is_bot, text, ts) "
-                               "VALUES (?, ?, 'Bot', 1, ?, ?)", (chat_id, chat_type, record, int(time.time())))
+                               "VALUES (?, ?, 'Bot', 1, ?, ?)",
+                               (chat_id, chat_type, (record + ("\n(kèm 1 sticker)" if ctx.sticker else "")).strip(),
+                                int(time.time())))
                 env.db.commit()
             for card in ctx.cards:  # thẻ định dạng sẵn (vd thời tiết) gửi trước lời của GLM
                 await send(env, chat_id, card)
