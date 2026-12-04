@@ -513,7 +513,7 @@ def test_native_poll_reminder_note_announcement(zalo, tmp_path):
     assert poll["native"] and weekly["native"] and "native" not in weekdays and note["pinned"] and announce["ok"]
     calls = actions(action)
     assert all(secret == INGEST_SECRET and body["thread_id"] == "777" for body, secret in calls)
-    bodies = [body for body, _ in calls]
+    bodies = [body for body, _ in calls if body["action"] != "members"]  # members: bot tra vai trò người nhắn
     assert bodies[0] == {"action": "poll", "question": "Ăn gì?", "options": ["Phở", "Lẩu"], "allow_multi": True,
                          "anonymous": False, "expired_ms": parse_ts_ms(close), "thread_id": "777"}
     assert bodies[1]["action"] == "reminder" and bodies[1]["repeat"] == 2 and bodies[1]["title"] == "Họp"
@@ -684,3 +684,28 @@ def test_add_back_kicked_member(zalo, tmp_path):
     added, already, unknown = tool_results(zalo)
     assert added["added"] == "Minh Hoàng" and "đang ở trong nhóm" in already["error"] and unknown["ok"] is False
     assert kick_calls(route) == [{"action": "add", "member_id": "z-mh", "thread_id": "777"}]
+
+
+
+# ---------- Lệnh của trưởng/phó nhóm được ưu tiên + quy định nhóm ----------
+def test_admin_priority_prompt_and_group_rules(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    person(p, "bot-ta", "z-owner")
+    person(p, "bot-bp", "z-bp")
+    listener(zalo)
+    run(zalo, p, [
+        ("từ giờ không gửi sticker", "Phạm Tuấn Anh", "bot-ta", [
+            glm_reply(tool="add_group_rule", args={"text": "Không gửi sticker"}), glm_reply("Dạ")]),
+        ("bỏ quy định đi", "Băng Phương", "bot-bp", [glm_reply(tool="delete_group_rule", args={"id": 1}),
+                                                     glm_reply("Không được ạ")]),
+        ("chào", "Băng Phương", "bot-bp", [glm_reply("Dạ chào")]),
+        ("chào", "Phạm Tuấn Anh", "bot-ta", [glm_reply("Dạ chào")]),
+    ], ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL)
+    added, denied = tool_results(zalo)
+    assert added["ok"] and denied["ok"] is False and "trưởng nhóm hoặc phó nhóm" in denied["error"]
+    member_sys, owner_sys = [c["messages"][0]["content"] for c in glm_calls(zalo)[-2:]]
+    for system in (member_sys, owner_sys):
+        assert "QUY ĐỊNH của trưởng/phó nhóm" in system and "- Không gửi sticker (Phạm Tuấn Anh)" in system
+    assert "TRƯỞNG NHÓM của nhóm" in owner_sys and "ưu tiên tuyệt đối" in owner_sys
+    assert "thành viên thường" in member_sys and "ưu tiên tuyệt đối" not in member_sys

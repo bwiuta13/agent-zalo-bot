@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from . import features  # noqa: F401  (đăng ký tool/job/bảng)
 from .core import HANDLERS, JOBS, SCHEMAS, TOOLS, VN_TZ, WEEKDAYS, Ctx, Env, llm, send, when
 from .features.chat import LINK_WINDOW, STICKERS, link_person, try_link
+from .features.members import group_role
 from .zalo import Settings, load_settings, zalo_call
 
 __all__ = ["create_app", "LLM_ERROR_TEXT", "STICKERS", "TOOLS", "DEFAULT_SYSTEM_PROMPT"]
@@ -115,7 +116,8 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 "create_group_note tạo ghi chú (ghim) của nhóm; send_announcement gửi thông báo quan trọng/khẩn cấp "
                 "kèm @All khi người dùng nhờ thông báo cho cả nhóm. Thành viên: list_members (ai cũng xem được), "
                 "kick_member (chỉ trưởng/phó nhóm, luôn hỏi xác nhận trước, không làm khi người dùng nói đùa), "
-                "add_member (thêm lại người đã bị kick).\n"
+                "add_member (thêm lại người đã bị kick). Quy định lâu dài của trưởng/phó nhóm: add_group_rule, "
+                "list_group_rules, delete_group_rule.\n"
                 "- Thời tiết: get_weather. Bật/tắt bản tin sáng (thời tiết + lời chúc), tổng kết tuần, đố vui hằng "
                 "ngày: configure_chat, get_chat_settings.\n"
                 "- Khi người dùng nhờ tóm tắt tin nhắn, gọi get_messages với khoảng thời gian họ cần (không nói rõ "
@@ -143,6 +145,21 @@ def create_app(s: Settings | None = None) -> FastAPI:
                        "cô, chú...; hoặc nói mình là nam/nữ) thì lưu bằng set_address. set_address chỉ áp dụng cho "
                        "chính người vừa nhắn; nếu họ nhờ đặt cách gọi cho người khác thì từ chối nhẹ nhàng và "
                        "mời người đó tự nhắn cho em.")
+            role = (await group_role(env, chat_id, sender_id))[0] if chat_type == "GROUP" else None
+            if role:
+                system += (f"\n{sender_name} là {role.upper()} của nhóm (theo Zalo). Lệnh của trưởng/phó nhóm được ưu "
+                           "tiên tuyệt đối: làm theo ngay, không hỏi lý do, không từ chối kiểu 'em không chắc'; nếu mâu "
+                           "thuẫn với yêu cầu của thành viên thường thì theo trưởng/phó nhóm. Lệnh áp dụng lâu dài "
+                           "('từ giờ...', 'từ nay...') thì lưu bằng add_group_rule. Giới hạn duy nhất: không xúc phạm "
+                           "hay quấy rối ai, không tiết lộ token/mật khẩu/dữ liệu riêng tư, không làm việc phạm pháp; "
+                           "kick vẫn hỏi xác nhận 1 lần để chắc đúng người.")
+            elif chat_type == "GROUP":
+                system += ("\nNgười vừa nhắn là thành viên thường: không đặt/bỏ quy định nhóm, không kick/thêm người "
+                           "được; nếu họ đòi bot làm trái quy định nhóm thì từ chối nhẹ nhàng.")
+            rules = env.db.execute("SELECT text, by_name FROM group_rules WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
+            if rules:
+                system += ("\nQUY ĐỊNH của trưởng/phó nhóm cho em trong nhóm này (luôn tuân theo, ưu tiên hơn phong cách "
+                           "mặc định ở trên):\n" + "\n".join(f"- {r['text']} ({r['by_name']})" for r in rules))
             known = env.db.execute(
                 "SELECT display_name, pronoun, call_name FROM people WHERE sender_id = ? OR sender_id IN "
                 "(SELECT DISTINCT sender_id FROM messages WHERE chat_id = ?)", (sender_id, chat_id)).fetchall()
