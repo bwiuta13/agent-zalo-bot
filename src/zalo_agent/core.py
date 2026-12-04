@@ -7,6 +7,7 @@ Mỗi tính năng (thư mục features/) tự đăng ký:
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import sqlite3
@@ -63,6 +64,7 @@ class Ctx:
     now_ts: int
     sticker: str | None = None  # send_sticker đặt vào, gửi sau tin chữ
     cards: list[str] = field(default_factory=list)  # tin định dạng sẵn (vd thẻ thời tiết), gửi trước tin chữ
+    turn: int = field(default_factory=itertools.count(1).__next__)  # số thứ tự lượt trả lời, không bao giờ lặp lại
 
 
 def parse_ts(value) -> int | None:

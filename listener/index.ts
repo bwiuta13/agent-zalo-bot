@@ -3,7 +3,8 @@
  *
  * Nghe: chuyển tin NHÓM sang agent (bỏ tin nhắn riêng của tài khoản phụ). Agent chỉ lưu tin của nhóm đã ghép với bot.
  * Làm (theo yêu cầu của agent, cổng ACTION_PORT chỉ mở trong mạng Docker, cùng INGEST_SECRET): tạo bình chọn,
- * nhắc hẹn, ghi chú gốc của Zalo và gửi tin quan trọng/khẩn cấp kèm @All, những thứ Zalo Bot API chính thức không có.
+ * nhắc hẹn, ghi chú gốc của Zalo, gửi tin quan trọng/khẩn cấp kèm @All, xem/kick/thêm thành viên (agent đã kiểm tra
+ * quyền trưởng/phó nhóm), những thứ Zalo Bot API chính thức không có.
  * Gửi đi làm tăng rủi ro tài khoản phụ bị khóa hơn so với chỉ đọc.
  * Zalo Bot API chính thức chỉ nhận tin có @bot trong nhóm, service này bù phần còn lại để agent tóm tắt đủ.
  * Cảnh báo: zca-js làm trái chính sách Zalo, tài khoản phụ có thể bị khóa. Không dùng tài khoản chính.
@@ -149,6 +150,36 @@ Bun.serve({
                     ThreadType.Group,
                 );
                 return Response.json({ ok: true });
+            }
+            if (b.action === "members") {
+                const info = (await api.getGroupInfo(group)).gridInfoMap[group];
+                if (!info) return Response.json({ ok: false, error: "tài khoản phụ không ở trong nhóm này" }, { status: 404 });
+                // currentMems có thể trống với nhóm lớn: lấy uid từ memVerList ("uid_version") rồi hỏi tên
+                let members = (info.currentMems ?? []).map((m) => ({ id: m.id, name: m.dName || m.zaloName }));
+                if (!members.length) {
+                    const ids = (info.memVerList ?? []).map((v) => v.split("_")[0]);
+                    const profiles = ids.length ? (await api.getGroupMembersInfo(ids)).profiles : {};
+                    members = ids.map((id) => {
+                        const p = profiles[id] ?? profiles[`${id}_0`];
+                        return { id, name: p?.displayName || p?.zaloName || id };
+                    });
+                }
+                return Response.json({
+                    ok: true,
+                    name: info.name,
+                    creator_id: info.creatorId,
+                    admin_ids: info.adminIds ?? [],
+                    me: api.getOwnId(),
+                    total: info.totalMember,
+                    members,
+                });
+            }
+            if (b.action === "kick" || b.action === "add") {
+                const id = String(b.member_id ?? "");
+                if (!id) return Response.json({ ok: false, error: "thiếu member_id" }, { status: 400 });
+                const r = b.action === "kick" ? await api.removeUserFromGroup(id, group) : await api.addUserToGroup(id, group);
+                const failed = r.errorMembers ?? [];
+                return Response.json({ ok: !failed.length, failed });
             }
             return Response.json({ ok: false, error: "action không hợp lệ" }, { status: 400 });
         } catch (e) {

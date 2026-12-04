@@ -563,3 +563,119 @@ def test_appointment_reminder_uses_mention_all_then_falls_back(zalo, tmp_path):
     with TestClient(create_app(settings(db_path=p2, ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL))) as c:
         post(c, event("hẹn", msg_id="x", **G))
         assert wait_for(lambda: any("Nhắc lịch hẹn: Đi bida" in m["text"] for m in sent(zalo)))
+
+
+# ---------- Thành viên: xem / kick (2 bước, chỉ trưởng-phó nhóm) / thêm lại ----------
+MEMBERS = {"ok": True, "name": "Nhóm test", "creator_id": "z-owner", "admin_ids": ["z-admin"], "me": "z-alt",
+           "total": 5, "members": [{"id": "z-owner", "name": "Phạm Tuấn Anh"}, {"id": "z-admin", "name": "Đức Minh"},
+                                   {"id": "z-bp", "name": "Băng Phương"}, {"id": "z-pa", "name": "Phương Anh"},
+                                   {"id": "z-mh", "name": "Minh Hoàng"}, {"id": "z-alt", "name": "Tài khoản phụ"}]}
+
+
+def listener(zalo, kicked=()):
+    state = {"kicked": set(kicked)}
+
+    def handle(req):
+        body = json.loads(req.content)
+        if body["action"] == "members":
+            return httpx.Response(200, json={**MEMBERS, "members": [m for m in MEMBERS["members"]
+                                                                     if m["id"] not in state["kicked"]]})
+        if body["action"] == "kick":
+            state["kicked"].add(body["member_id"])
+        if body["action"] == "add":
+            state["kicked"].discard(body["member_id"])
+        return httpx.Response(200, json={"ok": True, "failed": []})
+    return zalo.post(ACTION_URL).mock(side_effect=handle)
+
+
+def person(path, bot_id, zca_uid):
+    conn = db(path)
+    conn.execute("CREATE TABLE IF NOT EXISTS person_links (bot_sender_id TEXT PRIMARY KEY, zca_uid TEXT NOT NULL, "
+                 "linked_ts INTEGER)")
+    conn.execute("INSERT OR REPLACE INTO person_links VALUES (?, ?, 0)", (bot_id, zca_uid))
+    conn.commit()
+
+
+def kick_calls(route):
+    return [b for b, _ in actions(route) if b["action"] in ("kick", "add")]
+
+
+def test_person_ids_linked_from_same_bot_message(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    zalo.post(f"{ZALO}/getMe").respond(json={"ok": True, "result": {"display_name": "Bot Bwiuta Agent"}})
+    now_ms = int(time.time() * 1000) - 10_000
+    with TestClient(create_app(settings(db_path=p, ingest_secret=INGEST_SECRET))) as client:
+        post(client, event("@Bot Bwiuta Agent alo", msg_id="1", sender="bot-ta", name="Tuấn Anh", date=now_ms, **G))
+        ingest(client, "@Bot Bwiuta Agent alo", sender="z-owner", name="Tuấn Anh", ts=now_ms + 500)   # webhook trước
+        ingest(client, "@Bot Bwiuta Agent hi", sender="z-bp", name="Băng Phương", ts=now_ms + 1000)   # zca trước
+        post(client, event("@Bot Bwiuta Agent hi", msg_id="2", sender="bot-bp", name="Băng Phương", date=now_ms + 1500, **G))
+        time.sleep(0.1)
+    assert dict(db(p).execute("SELECT bot_sender_id, zca_uid FROM person_links").fetchall()) == {
+        "bot-ta": "z-owner", "bot-bp": "z-bp"}
+
+
+def test_list_members_for_everyone(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    listener(zalo)
+    run(zalo, p, [("ai trong nhóm", "Băng Phương", "bot-bp", [glm_reply(tool="list_members", args={}), glm_reply("ok")])],
+        ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL)
+    [res] = tool_results(zalo)
+    assert res["total"] == 5 and {"name": "Phạm Tuấn Anh", "role": "trưởng nhóm"} in res["members"]
+    assert {"name": "Đức Minh", "role": "phó nhóm"} in res["members"] and {"name": "Băng Phương"} in res["members"]
+
+
+def test_kick_requires_admin_and_confirmation_in_later_message(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    person(p, "bot-ta", "z-owner")
+    person(p, "bot-bp", "z-bp")
+    route = listener(zalo)
+    run(zalo, p, [
+        # thành viên thường không kick được
+        ("kick Minh Hoàng", "Băng Phương", "bot-bp", [glm_reply(tool="kick_member", args={"member": "Minh Hoàng"}),
+                                                      glm_reply("Không được")]),
+        # trưởng nhóm: GLM cố xác nhận luôn trong cùng lượt -> bị chặn
+        ("kick Minh Hoàng", "Phạm Tuấn Anh", "bot-ta", [
+            glm_reply(tool="kick_member", args={"member": "minh hoang"}),
+            glm_reply(tool="kick_member", args={"member": "minh hoang", "confirm": True}), glm_reply("Chắc chưa?")]),
+        ("ừ kick đi", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="kick_member", args={"member": "Minh Hoàng",
+                                                                                     "confirm": True}), glm_reply("Xong")]),
+        ("kick Đức Minh", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="kick_member", args={"member": "Đức Minh"}),
+                                                     glm_reply("Không được")]),
+        ("kick Phương", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="kick_member", args={"member": "Phương"}),
+                                                   glm_reply("Ai?")]),
+    ], ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL)
+    denied, proposed, same_turn, done, admin, ambiguous = tool_results(zalo)
+    assert denied["ok"] is False and "trưởng nhóm hoặc phó nhóm" in denied["error"]
+    assert proposed["needs_confirmation"] and proposed["member"] == "Minh Hoàng"
+    assert same_turn["ok"] is False                       # không tự xác nhận trong cùng lượt
+    assert done == {"ok": True, "kicked": "Minh Hoàng"}
+    assert admin["ok"] is False and ambiguous["candidates"] == ["Băng Phương", "Phương Anh"]
+    assert kick_calls(route) == [{"action": "kick", "member_id": "z-mh", "thread_id": "777"}]
+    assert db(p).execute("SELECT member_name, action, by_name FROM member_actions").fetchall()[0][:] == (
+        "Minh Hoàng", "kick", "Phạm Tuấn Anh")
+
+
+def test_add_back_kicked_member(zalo, tmp_path):
+    p = str(tmp_path / "a.db")
+    linked(p)
+    person(p, "bot-ta", "z-owner")
+    conn = db(p)
+    conn.execute("CREATE TABLE IF NOT EXISTS member_actions (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, "
+                 "member_id TEXT NOT NULL, member_name TEXT, action TEXT NOT NULL, by_name TEXT, ts INTEGER NOT NULL)")
+    conn.execute("INSERT INTO member_actions (chat_id, member_id, member_name, action, by_name, ts) "
+                 "VALUES ('g1', 'z-mh', 'Minh Hoàng', 'kick', 'Phạm Tuấn Anh', 0)")
+    conn.commit()
+    route = listener(zalo, kicked={"z-mh"})
+    run(zalo, p, [
+        ("add lại Minh Hoàng", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="add_member", args={"member": "minh hoang"}),
+                                                          glm_reply("Đã thêm")]),
+        ("add lại lần nữa", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="add_member", args={}), glm_reply("Đã ở trong")]),
+        ("add người lạ", "Phạm Tuấn Anh", "bot-ta", [glm_reply(tool="add_member", args={"member": "Ai đó"}),
+                                                     glm_reply("Không có")]),
+    ], ingest_secret=INGEST_SECRET, listener_action_url=ACTION_URL)
+    added, already, unknown = tool_results(zalo)
+    assert added["added"] == "Minh Hoàng" and "đang ở trong nhóm" in already["error"] and unknown["ok"] is False
+    assert kick_calls(route) == [{"action": "add", "member_id": "z-mh", "thread_id": "777"}]

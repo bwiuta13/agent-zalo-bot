@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 from . import features  # noqa: F401  (đăng ký tool/job/bảng)
 from .core import HANDLERS, JOBS, SCHEMAS, TOOLS, VN_TZ, WEEKDAYS, Ctx, Env, llm, send, when
-from .features.chat import LINK_WINDOW, STICKERS, try_link
+from .features.chat import LINK_WINDOW, STICKERS, link_person, try_link
 from .zalo import Settings, load_settings, zalo_call
 
 __all__ = ["create_app", "LLM_ERROR_TEXT", "STICKERS", "TOOLS", "DEFAULT_SYSTEM_PROMPT"]
@@ -113,7 +113,9 @@ def create_app(s: Settings | None = None) -> FastAPI:
                 "(chấm khi ai đưa đáp án), quiz_leaderboard.\n"
                 "- Trong nhóm có tài khoản phụ: bình chọn và nhắc việc được tạo bằng chức năng GỐC của Zalo; "
                 "create_group_note tạo ghi chú (ghim) của nhóm; send_announcement gửi thông báo quan trọng/khẩn cấp "
-                "kèm @All khi người dùng nhờ thông báo cho cả nhóm.\n"
+                "kèm @All khi người dùng nhờ thông báo cho cả nhóm. Thành viên: list_members (ai cũng xem được), "
+                "kick_member (chỉ trưởng/phó nhóm, luôn hỏi xác nhận trước, không làm khi người dùng nói đùa), "
+                "add_member (thêm lại người đã bị kick).\n"
                 "- Thời tiết: get_weather. Bật/tắt bản tin sáng (thời tiết + lời chúc), tổng kết tuần, đố vui hằng "
                 "ngày: configure_chat, get_chat_settings.\n"
                 "- Khi người dùng nhờ tóm tắt tin nhắn, gọi get_messages với khoảng thời gian họ cần (không nói rõ "
@@ -235,9 +237,12 @@ def create_app(s: Settings | None = None) -> FastAPI:
             # (đủ để ghép), và purge_old_messages xóa các tin chờ ghép đó sau UNLINKED_KEEP_SECONDS.
             return {"ok": True, "skipped": "unlinked"}
         chat_id = link["chat_id"] if link else f"zca:{thread}"
-        if env.db.execute("SELECT 1 FROM messages WHERE chat_id = ? AND text = ? AND ABS(ts - ?) <= ? LIMIT 1",
-                          (chat_id, text, ts, LINK_WINDOW)).fetchone():
-            return {"ok": True, "duplicate": True}  # tin @bot đã có từ webhook
+        dup = env.db.execute("SELECT sender_id FROM messages WHERE chat_id = ? AND text = ? AND ABS(ts - ?) <= ? LIMIT 1",
+                             (chat_id, text, ts, LINK_WINDOW)).fetchone()
+        if dup:  # tin @bot đã có từ webhook: nhân tiện ghép ID người gửi hai phía
+            link_person(env.db, dup["sender_id"], str(data.get("sender_id") or ""), ts)
+            env.db.commit()
+            return {"ok": True, "duplicate": True}
         env.db.execute("INSERT INTO messages (chat_id, chat_type, sender_id, sender_name, text, ts) "
                        "VALUES (?, 'GROUP', ?, ?, ?, ?)",
                        (chat_id, f"zca:{data.get('sender_id') or ''}", str(data.get("sender_name") or "Thành viên")[:100],
@@ -305,6 +310,9 @@ def create_app(s: Settings | None = None) -> FastAPI:
             if chat_type == "GROUP":
                 # Tài khoản phụ (zca-js) có thể đã lưu chính tin này trước webhook: bỏ bản của nó, rồi thử ghép nhóm
                 ts = int(date_ms) // 1000 if isinstance(date_ms, (int, float)) and date_ms > 0 else int(time.time())
+                for zca in db.execute("SELECT sender_id FROM messages WHERE chat_id = ? AND sender_id LIKE 'zca:%' "
+                                      "AND text = ? AND ABS(ts - ?) <= ?", (chat_id, stored, ts, LINK_WINDOW)).fetchall():
+                    link_person(db, str(sender.get("id") or ""), zca["sender_id"][4:], ts)
                 db.execute("DELETE FROM messages WHERE chat_id = ? AND sender_id LIKE 'zca:%' AND text = ? "
                            "AND ABS(ts - ?) <= ?", (chat_id, stored, ts, LINK_WINDOW))
                 if not db.execute("SELECT 1 FROM group_links WHERE chat_id = ?", (chat_id,)).fetchone() \

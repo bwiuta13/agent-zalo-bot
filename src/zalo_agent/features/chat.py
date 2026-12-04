@@ -52,6 +52,17 @@ def try_link(db, text: str, ts: int) -> str | None:
     return pair["bc"]
 
 
+SCHEMAS.append(
+    # Zalo Bot (from.id) và tài khoản phụ (uid zca-js) dùng ID người dùng khác nhau: ghép qua cùng một tin @bot
+    "CREATE TABLE IF NOT EXISTS person_links (bot_sender_id TEXT PRIMARY KEY, zca_uid TEXT NOT NULL, linked_ts INTEGER)")
+
+
+def link_person(db, bot_sender_id: str | None, zca_uid: str | None, ts: int) -> None:
+    if bot_sender_id and zca_uid and not bot_sender_id.startswith("zca:"):
+        db.execute("INSERT OR REPLACE INTO person_links (bot_sender_id, zca_uid, linked_ts) VALUES (?, ?, ?)",
+                   (bot_sender_id, zca_uid, ts))
+
+
 async def zca_action(env: Env, chat_id: str, payload: dict) -> dict | None:
     """Nhờ tài khoản phụ (listener) làm một việc gốc của Zalo trong nhóm đã ghép: bình chọn, nhắc hẹn, ghi chú,
     tin quan trọng/khẩn cấp kèm @All. Trả None khi không làm được (nhóm chưa ghép, listener tắt hoặc lỗi)
