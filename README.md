@@ -1,6 +1,6 @@
 # agent-zalo-bot
 
-Agent AI trả lời tin nhắn **Zalo Bot** (chat 1-1 và **nhóm chat**) qua **webhook**, dùng model **GLM** (`z-ai/glm-5.3`, OpenAI-compatible qua GreenNode). Đây là cùng cấu hình với `agent-search-job` và `agent-assistant-graduation`.
+Agent AI trả lời tin nhắn **Zalo Bot** (chat 1-1 và **nhóm chat**) qua **webhook**, dùng model **DeepSeek** (`deepseek/deepseek-v4.1-flash`, OpenAI-compatible qua GreenNode). Đây là cùng cấu hình với `agent-search-job` và `agent-assistant-graduation`.
 
 ```
 Người dùng Zalo ──► Zalo Bot Platform ──POST /webhook──► FastAPI (trả 200 ngay)

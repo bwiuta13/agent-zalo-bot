@@ -15,7 +15,7 @@ GLM = "https://glm.test/v1"
 
 
 def settings(**kw) -> Settings:
-    base = dict(zalo_token=TOKEN, webhook_secret=SECRET, base_url=GLM, api_key="k", model="z-ai/glm-5.3",
+    base = dict(zalo_token=TOKEN, webhook_secret=SECRET, base_url=GLM, api_key="k", model="deepseek/deepseek-v4.1-flash",
                 timeout=5, group_triggers=[], history_messages=20, system_prompt="", host="", port=0,
                 db_path=":memory:", reminder_hours=3, reminder_interval=0.05, retention_days=30)
     return Settings(**{**base, **kw})
@@ -76,7 +76,7 @@ def test_private_message_gets_glm_reply(zalo):
     with TestClient(create_app(settings())) as client:
         assert post(client, event("Xin chào")).json() == {"message": "Success"}
     body = glm_calls(zalo)[0]
-    assert body["model"] == "z-ai/glm-5.3"
+    assert body["model"] == "deepseek/deepseek-v4.1-flash"
     assert body["messages"][-1] == {"role": "user", "content": "Xin chào"}
     assert sent(zalo) == [{"chat_id": "user1", "text": "Chào bạn!", "parse_mode": "markdown"}]
 

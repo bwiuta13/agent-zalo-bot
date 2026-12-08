@@ -41,7 +41,7 @@ def load_settings() -> Settings:
         webhook_secret=env("ZALO_WEBHOOK_SECRET", "").strip(),
         base_url=env("OPENAI_BASE_URL", "https://tokenplan.api.greennode.ai/v1").rstrip("/"),
         api_key=env("OPENAI_API_KEY", "").strip(),
-        model=env("AI_TEXT_MODEL", "z-ai/glm-5.3"),
+        model=env("AI_TEXT_MODEL", "deepseek/deepseek-v4.1-flash"),
         timeout=float(env("OPENAI_REQUEST_TIMEOUT_SECONDS", "90")),
         group_triggers=[t.strip().lower() for t in env("GROUP_TRIGGERS", "").split(",") if t.strip()],
         history_messages=int(env("HISTORY_MESSAGES", "20")),
